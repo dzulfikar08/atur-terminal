@@ -1078,9 +1078,11 @@ fn a_terminals_agent_becomes_a_thread_on_a_session_no_thread_owns() {
     // Written after the terminal's agent started; the newest is the
     // thread's.
     let config = fixture.root.join("claude-config");
-    let project = config
-        .join("projects")
-        .join(discover::claude_project(&fixture.root));
+    // The terminal's shell reports its folder resolved, as Claude Code
+    // names it: on macOS the temp folder `/var/…` is `/private/var/…`.
+    let project = config.join("projects").join(discover::claude_project(
+        &fs::canonicalize(&fixture.root).unwrap(),
+    ));
     fs::create_dir_all(&project).unwrap();
     fs::write(project.join("0199-term.jsonl"), "{}").unwrap();
     std::thread::sleep(Duration::from_millis(20));
