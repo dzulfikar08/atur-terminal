@@ -49,7 +49,7 @@ while read -r line; do
       fi
       chunk() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$1"; }
       case "$line" in *retitle*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"session_info_update","title":"Agent title"}}}\n' ;; esac
-      chunk h; sleep 0.1; chunk i
+      chunk h; sleep 0.5; chunk i
       case "$line" in *'"mimeType":"image/png"'*) chunk image ;; esac
       reply "$id" '{"stopReason":"end_turn"}'
       [ -n "$ONE_TURN" ] && exit 0 ;;
@@ -231,7 +231,9 @@ fn temp_root() -> PathBuf {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&root).unwrap();
-    root
+    // Resolved, as a shell reports its folder: on macOS the temp folder
+    // `/var/…` is `/private/var/…`.
+    fs::canonicalize(root).unwrap()
 }
 
 fn finished(records: &[ThreadRecord]) -> usize {
@@ -1078,11 +1080,9 @@ fn a_terminals_agent_becomes_a_thread_on_a_session_no_thread_owns() {
     // Written after the terminal's agent started; the newest is the
     // thread's.
     let config = fixture.root.join("claude-config");
-    // The terminal's shell reports its folder resolved, as Claude Code
-    // names it: on macOS the temp folder `/var/…` is `/private/var/…`.
-    let project = config.join("projects").join(discover::claude_project(
-        &fs::canonicalize(&fixture.root).unwrap(),
-    ));
+    let project = config
+        .join("projects")
+        .join(discover::claude_project(&fixture.root));
     fs::create_dir_all(&project).unwrap();
     fs::write(project.join("0199-term.jsonl"), "{}").unwrap();
     std::thread::sleep(Duration::from_millis(20));

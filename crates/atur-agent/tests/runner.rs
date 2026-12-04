@@ -106,10 +106,15 @@ fn stop_also_ends_the_commands_the_agent_started() {
     );
     let (run, events) = AgentRun::start(&sh_agent(&script)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !marker.exists() && Instant::now() < deadline {
+    // The shell creates the file before `echo` writes the PID into it.
+    let pid = loop {
+        let pid = std::fs::read_to_string(&marker).unwrap_or_default();
+        if pid.ends_with('\n') {
+            break pid.trim().to_owned();
+        }
+        assert!(Instant::now() < deadline, "the agent wrote no PID");
         std::thread::sleep(Duration::from_millis(20));
-    }
-    let pid = std::fs::read_to_string(&marker).unwrap().trim().to_owned();
+    };
     run.stop();
     assert!(matches!(
         until_exit(&events).last(),
