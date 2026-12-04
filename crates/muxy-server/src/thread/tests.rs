@@ -68,7 +68,7 @@ while read -r line; do
     *'"type":"user"'*)
       echo '{"type":"system","subtype":"init","session_id":"abc-session"}'
       case "$line" in *plan*)
-        echo '{"type":"control_request","request_id":"x1","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","tool_use_id":"t2","input":{"plan":"Plan\n1. Do it"}}}'
+        printf '%s\n' '{"type":"control_request","request_id":"x1","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","tool_use_id":"t2","input":{"plan":"Plan\n1. Do it"}}}'
         read -r reply; printf '%s\n' "$reply" > "$REPLY_FILE" ;;
       esac
       case "$line" in *ask*|*abandon*)
@@ -1638,6 +1638,13 @@ fn a_thread_keeps_its_link_and_tells_open_channels_when_it_changes() {
     let info = {
         let mut fixture = Fixture::persistent(root.clone());
         let info = fixture.start_request(AgentProvider::Antigravity, None, Some(issue(11)));
+        // The agent reports ready on its own time; wait so it can't land
+        // between the links.
+        fixture.wait(info.id, |records| {
+            records
+                .iter()
+                .any(|record| matches!(record.event, ThreadEvent::Ready(_)))
+        });
         let outbox = Arc::new(Outbox::new(Arc::default()));
         let channel = muxy_protocol::ChannelId(3);
         assert_eq!(
@@ -1680,7 +1687,7 @@ fn a_thread_keeps_its_link_and_tells_open_channels_when_it_changes() {
         Some(issue(13))
     );
     let records = fixture.wait(info.id, |_| true);
-    assert_eq!(kinds(&records), ["linked", "unlinked", "linked"]);
+    assert_eq!(kinds(&records), ["ready", "linked", "unlinked", "linked"]);
 
     // A `meta.json` saved before links has none.
     let path = fixture.registry.threads.folder(info.id).join("meta.json");
