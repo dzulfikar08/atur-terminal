@@ -31,8 +31,9 @@ pub(crate) struct Boot {
     pub(crate) state_path: PathBuf,
     pub(crate) settings: muxy_app_core::settings::Settings,
     pub(crate) terminal: muxy_app_core::settings::TerminalSettings,
-    /// This computer's server, already connecting.
-    pub(crate) work: Worker,
+    /// This computer's server, already connecting; `None` when settings name
+    /// another computer's server to use instead.
+    pub(crate) work: Option<Worker>,
     pub(crate) workers: Workers,
     pub(crate) updates: Updates,
 }
@@ -69,20 +70,26 @@ impl Boot {
             .flatten()
             .collect();
         let import_message = (!notices.is_empty()).then(|| notices.join("\n\n"));
-        let state = store::load(&state_path)?;
+        let mut state = store::load(&state_path)?;
         let settings =
             muxy_app_core::settings::Settings::load(&state_path.with_file_name("settings.toml"))?;
+        state.set_main_server(settings.main_server().map(|server| server.id));
         let terminal = muxy_app_core::settings::TerminalSettings::load_native(
             &state_path.with_file_name("terminal.toml"),
         )?;
         settings.validate_command_shortcuts(&terminal)?;
         let (sender, updates) = async_channel::unbounded();
         let workers = Workers::new(sender);
-        let work = workers.start(
-            ServerId::local(),
-            Target::Local(state_path.with_file_name("server.sock")),
-        )?;
-        work.send((1, Work::Connect))?;
+        let work = if settings.main_server().is_some() {
+            None
+        } else {
+            let work = workers.start(
+                ServerId::local(),
+                Target::Local(state_path.with_file_name("server.sock")),
+            )?;
+            work.send((1, Work::Connect))?;
+            Some(work)
+        };
         Ok(Self {
             import_message,
             composer: muxy_app_core::composer::ComposerStore::load_from(

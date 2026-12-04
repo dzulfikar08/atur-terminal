@@ -14,6 +14,8 @@ pub enum AppLayout {
     ProjectFocused,
     TabFocused,
     AgentsFocused,
+    /// Every agent thread of every project, as T3 Code lists them.
+    Threads,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -88,6 +90,9 @@ pub struct Appearance {
     pub agents_panel_frame: Option<[f32; 4]>,
     pub agents_panel_docked_height: Option<f32>,
     pub agents_panel_grouping: AgentsPanelGrouping,
+    /// The app a new thread's Open in last used for the project folder: an
+    /// editor's bundle ID or the file manager's.
+    pub folder_opener: Option<String>,
 }
 
 /// The bundled themes' names before the rename keep resolving: a stored
@@ -133,6 +138,7 @@ impl Default for Appearance {
             agents_panel_frame: None,
             agents_panel_docked_height: None,
             agents_panel_grouping: AgentsPanelGrouping::default(),
+            folder_opener: None,
         }
     }
 }

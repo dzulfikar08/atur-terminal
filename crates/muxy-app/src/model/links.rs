@@ -43,6 +43,18 @@ impl AppModel {
         else {
             return;
         };
+        self.open_target(pane, context, target, cx);
+    }
+
+    /// Opens a link or file of `pane` as its context says: in the browser
+    /// tab, an extension's opener, or the system's.
+    pub(super) fn open_target(
+        &mut self,
+        pane: PaneId,
+        context: OpenContext,
+        target: Target,
+        cx: &mut Context<Self>,
+    ) {
         if let Target::Url(url) = &target
             && self.browser_enabled()
             && self.settings.browser.open_terminal_links

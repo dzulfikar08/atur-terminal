@@ -12,6 +12,7 @@ use crate::ClientError;
 use crate::handshake;
 use crate::requests::Pending;
 use crate::screen::{ScreenEvent, ScreenRoutes};
+use crate::thread::{ThreadRoutes, ThreadStreamEvent};
 
 mod clipboard;
 
@@ -71,6 +72,7 @@ pub(crate) fn route(
     decoder: &mut Decoder<impl Read>,
     pending: &Pending,
     screens: &ScreenRoutes,
+    threads: &ThreadRoutes,
     events: &Sender<ClientEvent>,
     connected: &Sender<Result<(muxy_protocol::ServerInfo, Vec<Feature>), ClientError>>,
     cancellation: &dyn StreamCancellation,
@@ -80,7 +82,7 @@ pub(crate) fn route(
     let _ = connected.send(handshake);
     let mut clipboard = ClipboardWrites::default();
     if accepted {
-        while let Some(event) = next_event(decoder, pending, screens, &mut clipboard) {
+        while let Some(event) = next_event(decoder, pending, screens, threads, &mut clipboard) {
             if events.send(event).is_err() {
                 break;
             }
@@ -88,6 +90,7 @@ pub(crate) fn route(
     }
     pending.close();
     screens.disconnected();
+    threads.disconnected();
     cancellation.cancel();
     let _ = events.send(ClientEvent::Disconnected);
 }
@@ -96,6 +99,7 @@ fn next_event(
     decoder: &mut Decoder<impl Read>,
     pending: &Pending,
     screens: &ScreenRoutes,
+    threads: &ThreadRoutes,
     clipboard: &mut ClipboardWrites,
 ) -> Option<ClientEvent> {
     loop {
@@ -138,6 +142,12 @@ fn next_event(
             }
             (channel, Message::ScreenClosed(reason)) if channel != CONTROL => {
                 screens.deliver(channel, ScreenEvent::Closed(reason));
+            }
+            (channel, Message::ThreadRecords(records)) if channel != CONTROL => {
+                threads.deliver(channel, ThreadStreamEvent::Records(records));
+            }
+            (channel, Message::ThreadClosed(reason)) if channel != CONTROL => {
+                threads.deliver(channel, ThreadStreamEvent::Closed(reason));
             }
             (channel, Message::Frame(frame)) if channel != CONTROL => {
                 return Some(ClientEvent::Frame { channel, frame });

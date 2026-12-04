@@ -575,6 +575,10 @@ impl AppModel {
         {
             return;
         }
+        if self.local_off() {
+            self.fail(tr!("Updates install with this computer's server, which is off while Atur Terminal uses another computer's. Install the new version by hand, or turn off “Use instead of this computer's server” and relaunch.").to_string(), cx);
+            return;
+        }
         if !self.ready(ServerId::local()) {
             self.fail(tr!("Connect to the server before installing so Atur Terminal can check whether sessions can be preserved").to_string(), cx);
             return;

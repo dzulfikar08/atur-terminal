@@ -35,6 +35,34 @@ titles are unchanged.
 Tabs, worktrees, and projects show the agent's icon and state. When several
 agents run, "waiting" wins.
 
+## Going back in an agent thread
+
+In an [agent thread](../tech/agent-threads.md#going-back-edit-revert-and-fork)
+(Claude Code, Z.ai and Codex), hovering over one of your messages shows:
+
+- **Edit from here**: puts the message back in the message box. Sending it
+  takes the conversation back to just before that message and sends your
+  edit from there; the messages after it are hidden, not deleted. You can
+  also tick **Also restore my files to before this message**.
+- **Revert to here**: asks "Restore files to before this message? Your current
+  files are saved first." **Restore** puts the files back as they were before
+  that message and takes the conversation back too; **Go back, keep my files**
+  only takes the conversation back.
+
+Under the last reply of a finished turn, **Fork from here** starts a new
+thread that continues from that reply. The original thread stays as it is.
+Both threads work in the same folder, so they share its files: a fork does
+not copy them.
+
+Restoring files needs the thread's folder to be a Git checkout that is not
+too big to save quickly. Atur saves the files before every turn without
+touching your branch, index or stash, and saves how they are right before a
+restore; the safety copy is named in the thread
+(`refs/atur/threads/…/before-revert-…`). Deleting a thread deletes its saved
+copies. The buttons are hidden while the agent works, for agents that can't do
+it (Antigravity) and for messages Atur has no safe way back to (for example a
+conversation a terminal also added to).
+
 ## Notifications
 
 The desktop app sends a macOS notification when an agent needs your attention

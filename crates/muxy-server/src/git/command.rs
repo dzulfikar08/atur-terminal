@@ -24,6 +24,22 @@ pub(super) fn run_with_index(
     capture(command)
 }
 
+/// Runs Git with `env` added and a time limit of its own, feeding `input`
+/// to it when given.
+pub(super) fn run_env(
+    path: &Path,
+    args: &[impl AsRef<OsStr>],
+    env: &[(&str, &OsStr)],
+    timeout: Duration,
+    input: Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let mut command = git_command(path, args);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    capture_process(command, timeout, None, false, input).map(|output| output.0)
+}
+
 pub(super) fn network(path: &Path, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>> {
     let mut arguments: Vec<std::ffi::OsString> = Vec::new();
     if let Some(helper) = github_credential_helper() {

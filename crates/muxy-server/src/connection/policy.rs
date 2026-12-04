@@ -79,6 +79,7 @@ pub(super) fn permit(
         | RequestBody::Files(_)
         | RequestBody::ListFolders(_)
         | RequestBody::Upload(_)
+        | RequestBody::Agent(_)
         | RequestBody::WriteInput { .. } => Ok(()),
     }
 }

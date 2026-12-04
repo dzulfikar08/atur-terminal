@@ -18,6 +18,7 @@ use crate::events::{self, ClientEvent};
 use crate::handshake;
 use crate::requests::Pending;
 use crate::screen::ScreenRoutes;
+use crate::thread::ThreadRoutes;
 use crate::{ClientError, RunGrid};
 
 const RTT_MAX_AGE: Duration = Duration::from_secs(15);
@@ -40,6 +41,7 @@ struct Shared {
     pending: Arc<Pending>,
     events: Mutex<Option<Receiver<ClientEvent>>>,
     screens: Arc<ScreenRoutes>,
+    threads: Arc<ThreadRoutes>,
     cancellation: Arc<dyn StreamCancellation>,
     server: muxy_protocol::ServerInfo,
     features: Vec<Feature>,
@@ -115,6 +117,8 @@ impl Client {
         let routed = Arc::clone(&pending);
         let screens = Arc::new(ScreenRoutes::default());
         let routed_screens = Arc::clone(&screens);
+        let threads = Arc::new(ThreadRoutes::default());
+        let routed_threads = Arc::clone(&threads);
         thread::Builder::new()
             .name("atur-client-reader".into())
             .spawn(move || {
@@ -122,6 +126,7 @@ impl Client {
                     &mut decoder,
                     &routed,
                     &routed_screens,
+                    &routed_threads,
                     &events,
                     &connected,
                     reader_cancellation.as_ref(),
@@ -150,6 +155,7 @@ impl Client {
             pending,
             events: Mutex::new(Some(receiver)),
             screens,
+            threads,
             cancellation,
             server,
             features,
@@ -608,6 +614,14 @@ impl Client {
 
     pub(crate) fn screen_routes(&self) -> &ScreenRoutes {
         &self.shared.screens
+    }
+
+    pub(crate) fn shares_connection(&self, other: &Client) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
+    pub(crate) fn thread_routes(&self) -> &ThreadRoutes {
+        &self.shared.threads
     }
 
     pub(crate) fn send_message(

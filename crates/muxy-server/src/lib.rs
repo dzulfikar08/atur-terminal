@@ -34,6 +34,7 @@ mod uploads;
 
 mod activity;
 mod detection;
+mod thread;
 
 mod remote;
 pub use remote::{Admission, RemoteAccess};

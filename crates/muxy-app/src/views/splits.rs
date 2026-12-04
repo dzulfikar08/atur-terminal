@@ -509,6 +509,9 @@ fn split_bounds(
 }
 
 fn pane_element(id: muxy_app_core::PaneId, model: &AppModel, cx: &Context<AppModel>) -> AnyElement {
+    if let Some(view) = model.threads.views.get(&id) {
+        return view.clone().into_any_element();
+    }
     if let Some(surface) = model.webviews.panes.get(&id) {
         return surface.view.clone().into_any_element();
     }

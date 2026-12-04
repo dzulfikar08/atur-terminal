@@ -131,5 +131,7 @@ fn kind_name(kind: MessageKind) -> &'static str {
         MessageKind::FilesChanged => "files_changed",
         MessageKind::ScreenData => "screen_data",
         MessageKind::ScreenClosed => "screen_closed",
+        MessageKind::ThreadRecords => "thread_records",
+        MessageKind::ThreadClosed => "thread_closed",
     }
 }

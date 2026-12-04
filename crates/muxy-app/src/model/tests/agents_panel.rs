@@ -220,7 +220,7 @@ fn the_layout_menu_shows_and_hides_the_panel_without_changing_layout(cx: &mut Te
                 Some("Show agents panel")
             );
         });
-        click("menu-item-3", cx);
+        click("menu-item-4", cx);
         view.update_in(cx, |model, window, cx| {
             assert!(model.overlay.is_none());
             assert!(model.agents_panel_shown());
@@ -237,7 +237,7 @@ fn the_layout_menu_shows_and_hides_the_panel_without_changing_layout(cx: &mut Te
                 Some("Hide agents panel")
             );
         });
-        click("menu-item-3", cx);
+        click("menu-item-4", cx);
         view.update_in(cx, |model, window, cx| {
             assert!(model.overlay.is_none());
             assert!(!model.agents_panel_shown());

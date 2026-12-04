@@ -4,6 +4,7 @@ mod askpass;
 mod backup;
 mod boot;
 mod cli_install;
+mod cloud;
 mod diagnostics;
 mod extensions;
 mod favicon;
@@ -22,6 +23,7 @@ mod updater;
 mod views {
     pub(crate) mod about;
     pub(crate) mod agents_panel;
+    pub(crate) mod automations;
     pub(crate) mod banners;
     pub(crate) mod browser;
     pub(crate) mod cached;
@@ -54,6 +56,8 @@ mod views {
     pub(crate) mod tab_sidebar;
     pub(crate) mod tab_strip;
     pub(crate) mod theme_picker;
+    pub(crate) mod thread;
+    pub(crate) mod thread_list;
     pub(crate) mod titlebar;
     pub(crate) mod updates;
     pub(crate) mod terminal {
@@ -91,12 +95,13 @@ use muxy_ui::tr;
 use views::workspace::{
     AddProject, CheckForUpdates, ClosePane, CloseTab, DecreaseFontSize, EndAllSessionsAndQuit,
     EqualizeSplits, Find, FindNext, FindPrevious, FocusPaneDown, FocusPaneLeft, FocusPaneRight,
-    FocusPaneUp, HideApp, HideOthers, IncreaseFontSize, InstallCommandLineTool, Minimize,
-    NewBrowserTab, NewHomeTab, NewTab, NewTabInProject, NewWorktree, NextProject, NextPrompt,
-    NextTab, OpenSettings, PreviousProject, PreviousPrompt, PreviousTab, Quit, SelectCommandOutput,
-    SelectProject, SelectTab, ShowAbout, ShowAll, SplitDown, SplitRight, SwitchWorktree,
-    ToggleAgentsPanel, ToggleCommandPalette, ToggleComposer, ToggleFullScreen, ToggleSidebar,
-    ToggleThemePicker, ToggleVoiceRecording, ToggleZoomPane, Zoom, bind_keys,
+    FocusPaneUp, HideApp, HideOthers, ImportAllThreads, ImportThreads, IncreaseFontSize,
+    InstallCommandLineTool, Minimize, NewAgentThread, NewBrowserTab, NewHomeTab, NewTab,
+    NewTabInProject, NewWorktree, NextProject, NextPrompt, NextTab, OpenSettings, PreviousProject,
+    PreviousPrompt, PreviousTab, Quit, SelectCommandOutput, SelectProject, SelectTab, ShowAbout,
+    ShowAll, SplitDown, SplitRight, SwitchWorktree, ToggleAgentsPanel, ToggleCommandPalette,
+    ToggleComposer, ToggleFullScreen, ToggleSidebar, ToggleThemePicker, ToggleVoiceRecording,
+    ToggleZoomPane, Zoom, bind_keys,
 };
 
 fn main() -> ExitCode {
@@ -376,6 +381,9 @@ fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action(tr!("New Tab"), NewTab),
                 MenuItem::action(tr!("New Browser Tab"), NewBrowserTab),
+                MenuItem::action(tr!("New Agent Thread…"), NewAgentThread),
+                MenuItem::action(tr!("Import from T3 Code…"), ImportThreads),
+                MenuItem::action(tr!("Import Everything from T3 Code"), ImportAllThreads),
                 MenuItem::action(tr!("New Home Tab"), NewHomeTab),
                 MenuItem::action(tr!("New Tab in Project…"), NewTabInProject),
                 MenuItem::action(tr!("New Worktree…"), NewWorktree),

@@ -39,6 +39,7 @@ pub(crate) struct ServerForm {
     password: Entity<TextInput>,
     password_login: bool,
     udp: bool,
+    main: bool,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -92,6 +93,7 @@ impl ServerForm {
             },
             password_login: self.password_login,
             udp: self.udp,
+            main: self.main,
             password: text(&self.password),
         }
     }
@@ -674,6 +676,7 @@ impl AppModel {
             password,
             password_login: entry.as_ref().is_some_and(|entry| entry.password_login),
             udp: entry.as_ref().is_some_and(|entry| entry.udp),
+            main: entry.as_ref().is_some_and(|entry| entry.main),
             error: None,
             _subscriptions: subscriptions,
         })));
@@ -816,6 +819,13 @@ impl AppModel {
     fn toggle_udp(&mut self, cx: &mut Context<Self>) {
         if let Some(Overlay::ServerForm(form)) = &mut self.overlay {
             form.udp = !form.udp;
+            cx.notify();
+        }
+    }
+
+    fn toggle_main_server(&mut self, cx: &mut Context<Self>) {
+        if let Some(Overlay::ServerForm(form)) = &mut self.overlay {
+            form.main = !form.main;
             cx.notify();
         }
     }
@@ -1234,6 +1244,7 @@ fn connection_fields(form: &ServerForm, model: &AppModel, cx: &mut Context<AppMo
             ))
             .child(login(form, model, cx))
         })
+        .child(main_option(form, model, cx))
 }
 
 /// User, port, key file, password login, and UDP.
@@ -1315,6 +1326,51 @@ fn login(form: &ServerForm, model: &AppModel, cx: &mut Context<AppModel>) -> gpu
             ))
         })
         .child(udp_option(form, model, cx))
+}
+
+/// The switch that makes this server the one the app uses instead of
+/// this computer's.
+fn main_option(form: &ServerForm, model: &AppModel, cx: &mut Context<AppModel>) -> gpui::Div {
+    let m = model.metrics;
+    let theme = &model.theme;
+    let style = Style { theme, metrics: &m };
+    let changed = form.main
+        != form
+            .device
+            .is_some_and(|device| model.main_server() == Some(device));
+    div()
+        .flex()
+        .flex_col()
+        .gap(m.scaled(14.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(m.spacing3())
+                .child(controls::toggle(
+                    style,
+                    "server-main",
+                    form.main,
+                    cx.listener(|model, _, _, cx| model.toggle_main_server(cx)),
+                ))
+                .child(
+                    div()
+                        .text_size(m.font_footnote())
+                        .child(tr!("Use instead of this computer's server")),
+                ),
+        )
+        .when(form.main || changed, |view| {
+            view.child(
+                div()
+                    .text_size(m.font_footnote())
+                    .text_color(theme.fg_muted)
+                    .child(if changed {
+                        tr!("Applies the next time Atur Terminal opens.")
+                    } else {
+                        tr!("No server runs on this computer. Projects, terminals and agent threads are on this server.")
+                    }),
+            )
+        })
 }
 
 /// The switch for UDP, and what it needs.

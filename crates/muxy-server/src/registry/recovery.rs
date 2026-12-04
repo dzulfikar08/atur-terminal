@@ -216,7 +216,7 @@ fn reservation_survives_restart_before_pty_start() -> TestResult {
         project: registry.home_project(),
         directory: ServerPath(b"/tmp".to_vec()),
     };
-    registry.catalog.reserve(operation, &info)?;
+    registry.catalog.reserve(operation, &info, None)?;
     drop(registry);
     let registry = profile.open()?;
     assert_eq!(

@@ -29,6 +29,11 @@ flowchart LR
 
 - The desktop app ships the `atur-term` and `atur-term-server` executables, which are
   also released on their own. Either app starts the server if it isn't running.
+- A server entry with `main = true` replaces this computer's: the desktop app then
+  starts no local worker, never starts the local server, reads that server's
+  catalog without waiting for a local one, and lists its Home in place of the
+  local Home (`AppState::main_home`). See
+  [Remote Servers](../features/remote-servers.md#using-another-computers-server-only).
 - The server keeps projects and which sessions belong to them. Apps keep tabs,
   panes, order, and workspaces.
 - The desktop app keeps a connection per server: this computer's, and one per
@@ -99,6 +104,9 @@ flowchart TB
 | `atur-term-server` | The server: projects, sessions, history, Git, files, and mobile access. |
 | `muxy-terminal` | Wraps the Ghostty terminal and the PTY. |
 | `muxy-core` | Shared basics, such as folders, locks, the shortcut catalog, and the app language. |
+| `atur-agent` | Drives coding agents through their structured protocols. See [agent threads](./agent-threads.md). |
+| `atur-thread-store` | Keeps an agent thread's records on disk: a live log for the running turn, zstd chunks once it ends. See [agent threads](./agent-threads.md#storage). |
+| `atur-blob-store` | Keeps the images of agent threads once each by hash, as WebP with a thumbnail, behind a backend trait. See [agent threads](./agent-threads.md#images). |
 
 ## Typing a key
 

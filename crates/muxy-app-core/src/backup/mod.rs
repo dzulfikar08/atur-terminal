@@ -49,6 +49,10 @@ struct ServerSettings {
     default_shell: Option<PathBuf>,
     history_budget_bytes: u64,
     shell_integration: bool,
+    /// Only in the server's file: the Claude Code config folder of new
+    /// Claude threads. Kept as written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claude_config_dir: Option<PathBuf>,
 }
 
 impl Default for ServerSettings {
@@ -57,6 +61,7 @@ impl Default for ServerSettings {
             default_shell: None,
             history_budget_bytes: 16 * 1024 * 1024,
             shell_integration: true,
+            claude_config_dir: None,
         }
     }
 }

@@ -16,6 +16,7 @@ mod results;
 mod server;
 mod terminal;
 mod terminal_lists;
+mod threads;
 pub(crate) mod window;
 
 pub(crate) use ai::prompt_action;
@@ -50,6 +51,7 @@ pub(crate) fn register_commands(
         tr_key!("Open Settings"),
         super::workspace::OpenSettings,
     ));
+    registry.register(automations_command());
     registry.register(pair_command(
         muxy_app_core::ServerId::local(),
         muxy_ui::tr!("Pair a Phone…"),
@@ -60,6 +62,14 @@ pub(crate) fn register_commands(
             muxy_ui::tr!("Pair a Phone on %@…", &server.entry.name),
         ));
     }
+}
+
+/// A palette command that opens the Atur Cloud automations.
+fn automations_command() -> muxy_ui::command_palette::Command<super::command_palette::Handler> {
+    let handler: super::command_palette::Handler =
+        std::rc::Rc::new(|model, _, cx| model.show_automations(cx));
+    muxy_ui::command_palette::Command::new("automations", muxy_ui::tr!("Automations…"), handler)
+        .keywords("automations schedule webhook atur cloud sign in")
 }
 
 /// A palette command that shows a pairing code for `server` in Settings.
@@ -78,6 +88,7 @@ pub(crate) enum Category {
     General,
     Ai,
     Composer,
+    Threads,
     QuickTerminal,
     Appearance,
     Terminal,
@@ -91,10 +102,11 @@ pub(crate) enum Category {
 }
 
 impl Category {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::General,
         Self::QuickTerminal,
         Self::Composer,
+        Self::Threads,
         Self::Appearance,
         Self::Keyboard,
         Self::Commands,
@@ -113,6 +125,7 @@ impl Category {
             Self::General => tr_key!("General"),
             Self::Ai => tr_key!("AI"),
             Self::Composer => tr_key!("Composer"),
+            Self::Threads => tr_key!("Agent Threads"),
             Self::QuickTerminal => tr_key!("Quick Terminal"),
             Self::Appearance => tr_key!("Appearance"),
             Self::Terminal => tr_key!("Terminal"),
@@ -153,6 +166,7 @@ pub(crate) enum Change {
     FileOpener(String),
     Directory(muxy_app_core::settings::NewPaneDirectory),
     Field(&'static str, String),
+    ThreadSpacing(muxy_app_core::settings::LineSpacing),
     Binding(String, Option<muxy_app_core::settings::KeyChord>),
     Command(muxy_app_core::settings::CustomCommand),
     RemoveCommand(String),
@@ -378,6 +392,8 @@ impl SettingsView {
             "composer-font",
             "composer-line-height",
             "composer-voice-model",
+            "thread-font-size",
+            "thread-max-width",
             "quick-width",
             "quick-height",
             "sidebar-vibrancy-level",
@@ -518,6 +534,8 @@ impl SettingsView {
                 "composer-line-height",
                 settings.composer.line_height.to_string(),
             ),
+            ("thread-font-size", settings.thread.font_size.to_string()),
+            ("thread-max-width", settings.thread.max_width.to_string()),
             ("quick-width", settings.quick_terminal.width.to_string()),
             ("quick-height", settings.quick_terminal.height.to_string()),
             (

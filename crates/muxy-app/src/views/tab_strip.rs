@@ -31,7 +31,9 @@ pub(crate) fn tab_strip(
         .h(px(32.0))
         .flex_none();
     let (actions, actions_width) = actions;
-    if model.state.current_project().status() == muxy_app_core::ProjectStatus::Missing {
+    if model.state.current_project().status() == muxy_app_core::ProjectStatus::Missing
+        || model.waiting_for_main_server().is_some()
+    {
         return strip.justify_end().child(actions).into_any_element();
     }
     let leading = (titlebar::navigation_width(model, window) - sidebar_width).max(0.0);

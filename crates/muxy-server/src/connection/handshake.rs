@@ -9,8 +9,9 @@ use muxy_protocol::{
 pub(super) fn accept(
     decoder: &mut Decoder<impl Read>,
     encoder: &mut Encoder<impl Write>,
+    agent_threads: bool,
 ) -> Result<bool, WireError> {
-    negotiate(decoder, encoder, |message| {
+    negotiate(decoder, encoder, agent_threads, |message| {
         log::error!("fatal protocol error: {message}");
     })
 }
@@ -19,13 +20,15 @@ pub(super) fn accept(
 pub(super) fn accept_remote(
     decoder: &mut Decoder<impl Read>,
     encoder: &mut Encoder<impl Write>,
+    agent_threads: bool,
 ) -> Result<bool, WireError> {
-    negotiate(decoder, encoder, super::auth::report)
+    negotiate(decoder, encoder, agent_threads, super::auth::report)
 }
 
 fn negotiate(
     decoder: &mut Decoder<impl Read>,
     encoder: &mut Encoder<impl Write>,
+    agent_threads: bool,
     report: impl Fn(&str),
 ) -> Result<bool, WireError> {
     let reject = |message: String| {
@@ -40,7 +43,7 @@ fn negotiate(
                     &Message::HelloReply {
                         versions: SUPPORTED.to_vec(),
                         server: ServerInfo::current(),
-                        features: features(),
+                        features: features(agent_threads),
                     },
                 )?;
                 return Ok(true);
@@ -61,11 +64,15 @@ fn negotiate(
     Ok(false)
 }
 
-/// What this server offers; mirroring a desktop only where `wayvnc` could run.
-fn features() -> Vec<Feature> {
+/// What this server offers; mirroring a desktop only where `wayvnc` could
+/// run, and agent threads only when an agent can start.
+fn features(agent_threads: bool) -> Vec<Feature> {
     let mut features = FEATURES.to_vec();
     if crate::screen::offered() {
         features.push(Feature::SCREEN);
+    }
+    if agent_threads {
+        features.push(Feature::AGENT_THREADS);
     }
     features
 }

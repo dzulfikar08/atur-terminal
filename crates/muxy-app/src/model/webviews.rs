@@ -1135,6 +1135,13 @@ impl AppModel {
         if matches!(pane.content, PaneContent::Browser(_)) {
             return Some(self.browser_glyph(pane.id, size, foreground, cx));
         }
+        if let PaneContent::Thread(thread) = &pane.content {
+            return Some(crate::views::thread::agent_icon(
+                thread.agent,
+                size,
+                foreground,
+            ));
+        }
         if !matches!(pane.content, PaneContent::Webview(_)) {
             return None;
         }

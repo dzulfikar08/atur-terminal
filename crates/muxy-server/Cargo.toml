@@ -30,9 +30,18 @@ serde_json.workspace = true
 log = { version = "0.4", features = ["std"] }
 muxy-core = { path = "../muxy-core" }
 atur-screen-source = { path = "../atur-screen-source" }
+atur-agent = { path = "../atur-agent" }
+atur-blob-store = { path = "../atur-blob-store" }
+atur-thread-store = { path = "../atur-thread-store" }
 serde = { version = "1", features = ["derive"] }
 signal-hook = "0.4"
 toml = "1.1"
+# Reads T3 Code's conversations (thread/t3.rs), read-only.
+rusqlite = { version = "0.40", features = ["bundled"] }
+# T3 Code's project icons as project logos (thread/logo.rs); both are in the
+# build already, through GPUI and atur-blob-store.
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 
 
 [target.'cfg(target_os = "macos")'.dependencies]

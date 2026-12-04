@@ -17,6 +17,9 @@ impl AppModel {
     }
 
     pub(crate) fn can_open_local_folders(&self) -> bool {
+        if self.local_off() {
+            return false;
+        }
         self.servers.get(ServerId::local()).is_some_and(|runtime| {
             runtime.catalog.identified || runtime.connection == ConnectionState::Disconnected
         })
@@ -137,7 +140,7 @@ impl AppModel {
         if page.revision < self.state.catalog_revision(server) {
             return;
         }
-        if !server.is_local() && self.state.server_identity(local).is_none() {
+        if !server.is_local() && !self.local_off() && self.state.server_identity(local).is_none() {
             return;
         }
         if self

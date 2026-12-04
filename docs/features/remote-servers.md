@@ -164,6 +164,47 @@ phone over its TLS connection (the phone has no ssh). That side reads
 a quiet phone for 10 minutes unless `ATUR_TERM_UDP_IDLE` says otherwise, and is
 turned off with `ATUR_TERM_UDP=0`. [Details](../tech/udp-transport.md#paired-phones-bootstrap-over-tls)
 
+## Using another computer's server only
+
+A computer can use another computer's server instead of its own, for example
+a laptop that only connects to a desktop where the work runs. Turn on **Use
+instead of this computer's server** in that server's form, or in
+`settings.toml`:
+
+```toml
+[[servers]]
+id = "6f9619ff-8b86-4011-b42d-00c04fc964ff"
+name = "Devbox"
+ssh = "devbox"
+udp = true
+main = true
+```
+
+From the next launch:
+
+- No `atur-term-server` runs on this computer; the app never starts or connects
+  to one.
+- That server's Home and projects are listed as this computer's were, and its
+  terminals and agent threads open in the main window. This computer's Home is
+  hidden.
+- On the first launch, until it connects, the window says it is connecting. If
+  it can't be reached, the window says why and offers **Try Again**. Later
+  launches open its Home straight away and its tabs reconnect as with any remote
+  server. Either way it keeps trying on its own after network failures.
+- A server that logs in with a password asks for it at launch.
+- **Add Project** opens that server's folders. Folders opened from this
+  computer's file manager can't become projects.
+- **End All Sessions and Quit** ends that server's sessions.
+- Phone pairing in Settings starts on that server.
+- The quick terminal is off, since it runs on this computer's server.
+- In-app updates are off too: they install alongside this computer's server.
+  Install a new version by hand, or turn the switch off and relaunch.
+- Browser panes, the clipboard and the window stay on this computer; dropped
+  files are uploaded as in any remote terminal.
+
+Only one server can have `main = true`. Turn it off, or remove the server, and
+the next launch uses this computer's server again.
+
 ## Working with remote files
 
 - Files dropped or pasted into a remote terminal, or sent from the

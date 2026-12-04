@@ -31,6 +31,10 @@ pub struct ServerEntry {
     /// does not connect.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub udp: bool,
+    /// This app uses this server instead of starting one on this computer.
+    /// Read at launch; at most one entry has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
 }
 
 impl ServerEntry {
@@ -43,6 +47,7 @@ impl ServerEntry {
             identity_file: None,
             password_login: false,
             udp: false,
+            main: false,
         }
     }
 
@@ -100,8 +105,16 @@ impl Settings {
         self.servers.iter().find(|server| server.id == id)
     }
 
+    /// The server this app uses instead of this computer's, if one is set.
+    pub fn main_server(&self) -> Option<&ServerEntry> {
+        self.servers.iter().find(|server| server.main)
+    }
+
     pub fn add_server(&mut self, server: ServerEntry, path: &Path) -> Result<()> {
         self.servers = edit_servers(path, |servers| {
+            if server.main {
+                clear_main(servers);
+            }
             servers.push(server);
             Ok(())
         })?;
@@ -111,11 +124,15 @@ impl Settings {
     /// Replaces the entry that has `server`'s ID.
     pub fn update_server(&mut self, server: ServerEntry, path: &Path) -> Result<()> {
         self.servers = edit_servers(path, |servers| {
-            let entry = servers
-                .iter_mut()
-                .find(|entry| entry.id == server.id)
-                .ok_or_else(|| Error::new("servers", "this server is no longer listed"))?;
-            *entry = server;
+            if !servers.iter().any(|entry| entry.id == server.id) {
+                return Err(Error::new("servers", "this server is no longer listed"));
+            }
+            if server.main {
+                clear_main(servers);
+            }
+            if let Some(entry) = servers.iter_mut().find(|entry| entry.id == server.id) {
+                *entry = server;
+            }
             Ok(())
         })?;
         Ok(())
@@ -175,6 +192,14 @@ fn any_uuid<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<S
         .map_err(serde::de::Error::custom)
 }
 
+/// Only one server is used instead of this computer's: choosing one
+/// unchooses the others.
+fn clear_main(servers: &mut [ServerEntry]) {
+    for server in servers {
+        server.main = false;
+    }
+}
+
 fn validate(servers: &[ServerEntry]) -> Result<()> {
     let mut ids = HashSet::new();
     for server in servers {
@@ -182,6 +207,12 @@ fn validate(servers: &[ServerEntry]) -> Result<()> {
         if !ids.insert(server.id) {
             return Err(Error::new("servers", "server IDs must be unique"));
         }
+    }
+    if servers.iter().filter(|server| server.main).count() > 1 {
+        return Err(Error::new(
+            "servers",
+            "only one server can be used instead of this computer's",
+        ));
     }
     Ok(())
 }

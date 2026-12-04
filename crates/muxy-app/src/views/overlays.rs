@@ -25,6 +25,10 @@ pub(crate) enum Overlay {
     AiProvider(super::git::AiProviderMenu),
     PullRequest(super::git::PullRequestPopover),
     Sessions(super::session_picker::SessionPicker),
+    /// The user's Atur Cloud automations.
+    Automations(Entity<super::automations::AutomationsView>),
+    ThreadAgents(crate::model::threads::AgentPicker),
+    ThreadImports(crate::model::thread_imports::ImportPicker),
     Worktrees(super::worktree_picker::WorktreePicker),
     Layouts(crate::model::project_layouts::LayoutPicker),
     Menu(Menu),
@@ -252,11 +256,14 @@ pub(crate) fn layer(model: &AppModel, window: &Window, cx: &mut Context<AppModel
             super::project_editor::logo::render(cropper, model, window, cx)
         }
         Some(Overlay::Sessions(picker)) => picker.picker.clone().into_any_element(),
+        Some(Overlay::ThreadAgents(picker)) => picker.picker.clone().into_any_element(),
+        Some(Overlay::ThreadImports(picker)) => picker.picker.clone().into_any_element(),
         Some(Overlay::Worktrees(switcher)) => switcher.picker.clone().into_any_element(),
         Some(Overlay::Layouts(picker)) => picker.picker.clone().into_any_element(),
         Some(Overlay::Projects(picker)) => picker.clone().into_any_element(),
         Some(Overlay::Commands { palette, .. }) => palette.clone().into_any_element(),
         Some(Overlay::Screen(view)) => view.clone().into_any_element(),
+        Some(Overlay::Automations(view)) => view.clone().into_any_element(),
     };
     div()
         .absolute()

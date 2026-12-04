@@ -1,3 +1,4 @@
+mod agent;
 mod auth;
 mod handshake;
 mod merge;
@@ -39,7 +40,7 @@ pub fn serve(
     let (read, write) = stream.split()?;
     let mut decoder = Decoder::new(read);
     let mut encoder = Encoder::new(write);
-    if !handshake::accept(&mut decoder, &mut encoder)? {
+    if !handshake::accept(&mut decoder, &mut encoder, registry.offers_agent_threads())? {
         return Ok(());
     }
     let outbox = Arc::new(Outbox::new(Arc::clone(&registry.attachment_changes)));
@@ -61,7 +62,7 @@ pub fn serve_remote(
     let mut decoder = Decoder::new(read);
     decoder.set_payload_limit(UNAUTHENTICATED_PAYLOAD);
     let mut encoder = Encoder::new(write);
-    if !handshake::accept_remote(&mut decoder, &mut encoder)? {
+    if !handshake::accept_remote(&mut decoder, &mut encoder, registry.offers_agent_threads())? {
         return Ok(());
     }
     let Some(admitted) = auth::accept(&mut decoder, &mut encoder, &registry)? else {

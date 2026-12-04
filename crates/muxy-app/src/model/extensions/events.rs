@@ -68,6 +68,7 @@ pub(super) fn provider_id(provider: AgentProvider) -> &'static str {
         AgentProvider::Xal => "xal",
         AgentProvider::Antigravity => "antigravity",
         AgentProvider::OhMyPi => "omp",
+        AgentProvider::Zai => "zai",
         AgentProvider::Unrecognized(_) => "other",
     }
 }

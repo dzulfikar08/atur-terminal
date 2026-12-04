@@ -5,16 +5,16 @@
 //! client has not reported handled, so a viewer that falls behind slows the
 //! server's source down instead of queueing video here.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::Receiver;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use muxy_protocol::{
     CONTROL, ChannelId, ErrorCode, Feature, MAX_SCREEN_CHUNK, Message, ReplyBody, RequestBody,
 };
 
+use crate::routes::{Routes, StreamEvent};
 use crate::{Client, ClientError};
 
 /// How long the server may take to start the capture; the first viewer starts
@@ -30,79 +30,16 @@ pub enum ScreenEvent {
     Closed(String),
 }
 
-/// Where the connection's reader delivers each channel's stream.
-#[derive(Default)]
-pub(crate) struct ScreenRoutes {
-    state: Mutex<RouteState>,
-}
+/// Where the connection's reader delivers each screen channel's stream.
+pub(crate) type ScreenRoutes = Routes<ScreenEvent>;
 
-#[derive(Default)]
-struct RouteState {
-    sinks: HashMap<ChannelId, Sender<ScreenEvent>>,
-    /// What arrived before its channel was claimed. The server's window bounds it.
-    unclaimed: HashMap<ChannelId, Vec<ScreenEvent>>,
-    /// Channel numbers are never reused, so late data for these is dropped.
-    closed: HashSet<ChannelId>,
-}
-
-impl ScreenRoutes {
-    fn lock(&self) -> MutexGuard<'_, RouteState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+impl StreamEvent for ScreenEvent {
+    fn ends(&self) -> bool {
+        matches!(self, Self::Closed(_))
     }
 
-    pub(crate) fn deliver(&self, channel: ChannelId, event: ScreenEvent) {
-        let mut state = self.lock();
-        if state.closed.contains(&channel) {
-            return;
-        }
-        let ends = matches!(event, ScreenEvent::Closed(_));
-        if let Some(sink) = state.sinks.get(&channel) {
-            let _ = sink.send(event);
-            if ends {
-                state.sinks.remove(&channel);
-                state.closed.insert(channel);
-            }
-        } else {
-            state.unclaimed.entry(channel).or_default().push(event);
-        }
-    }
-
-    fn claim(&self, channel: ChannelId) -> Receiver<ScreenEvent> {
-        let (sink, events) = mpsc::channel();
-        let mut state = self.lock();
-        let mut ended = false;
-        for event in state.unclaimed.remove(&channel).unwrap_or_default() {
-            ended |= matches!(event, ScreenEvent::Closed(_));
-            let _ = sink.send(event);
-        }
-        if ended {
-            state.closed.insert(channel);
-        } else {
-            state.sinks.insert(channel, sink);
-        }
-        events
-    }
-
-    pub(crate) fn is_released(&self, channel: ChannelId) -> bool {
-        self.lock().closed.contains(&channel)
-    }
-
-    fn release(&self, channel: ChannelId) {
-        let mut state = self.lock();
-        state.sinks.remove(&channel);
-        state.unclaimed.remove(&channel);
-        state.closed.insert(channel);
-    }
-
-    /// The connection is gone: every stream ends.
-    pub(crate) fn disconnected(&self) {
-        let mut state = self.lock();
-        let reason = "The connection to the server was lost.";
-        for (channel, sink) in std::mem::take(&mut state.sinks) {
-            let _ = sink.send(ScreenEvent::Closed(reason.into()));
-            state.closed.insert(channel);
-        }
-        state.unclaimed.clear();
+    fn lost(reason: &str) -> Self {
+        Self::Closed(reason.to_owned())
     }
 }
 
@@ -247,6 +184,15 @@ mod tests {
         routes.deliver(channel, data(b"late"));
         assert!(events.try_recv().is_err());
         assert!(routes.is_released(channel));
+    }
+
+    #[test]
+    fn a_stream_claimed_after_the_connection_ended_ends_at_once() {
+        let routes = ScreenRoutes::default();
+        routes.disconnected();
+        let events = routes.claim(ChannelId(7));
+        assert!(matches!(events.try_recv(), Ok(ScreenEvent::Closed(_))));
+        assert!(routes.is_released(ChannelId(7)));
     }
 
     #[test]

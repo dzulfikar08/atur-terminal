@@ -9,7 +9,10 @@ use std::time::Duration;
 #[cfg(target_os = "macos")]
 use std::time::Instant;
 
+mod folder;
 mod process;
+
+pub(crate) use folder::{FolderOpener, folder_openers, open_folder, open_remote_folder, ssh_host};
 
 use muxy_app_core::opener::{FileLocation, OpenContext, OpenRequest, Registry, Target};
 use muxy_core::worker::WorkerPool;

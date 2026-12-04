@@ -4,6 +4,26 @@
 //! Client and server runtime policy, persistence, UI, and native terminal
 //! execution stay with their owners.
 
+mod agent;
+pub use agent::{
+    AgentAccess, AgentCommand, AgentDecision, AgentHistory, AgentModel, AgentOption, AgentReply,
+    AgentRequest, Approval, ApprovalResolvedEvent, BlobChunk, CheckpointEvent, CommandsEvent,
+    CompactedEvent, ExitedEvent, FailedOutcome, FileChange, FileChangeKind, FilesChanged,
+    HandedOffEvent, ImageEvent, ImportSummary, ImportThread, ImportableThread, ItemText,
+    LinkedEvent, MAX_AGENT_COMMANDS, MAX_AGENT_MODELS, MAX_AGENT_NAME, MAX_AGENTS, MAX_BLOB_CHUNK,
+    MAX_COMMAND_TEXT, MAX_EVENT_TEXT, MAX_FILE_QUERY, MAX_FOUND_FILES, MAX_IMPORTS, MAX_LINK_LABEL,
+    MAX_LINK_TITLE, MAX_LINK_URL, MAX_LISTED_THREADS, MAX_MODEL_EFFORTS, MAX_NOT_RESTORED,
+    MAX_ORIGIN_LABEL, MAX_PROMPT, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES, MAX_QUESTION_OPTIONS,
+    MAX_QUESTION_TEXT, MAX_QUESTIONS, MAX_QUEUED_PROMPTS, MAX_THREAD_RECORDS, MAX_THREAD_TITLE,
+    ORIGIN_TRIGGERS, PROMPT_IMAGE_TYPES, PromptEvent, PromptImage, Question, QuestionAnswer,
+    QuestionOption, QuestionRequest, QuestionResolvedEvent, QueueAction, QueueEvent, QueuedPrompt,
+    ReadyEvent, RewoundEvent, SAVED_FILES_PREFIX, StartThread, TextEvent, ThreadEvent, ThreadInfo,
+    ThreadLink, ThreadListing, ThreadOpened, ThreadOrigin, ThreadPage, ThreadRecord,
+    ThreadSettings, ThreadSummary, ToolFinished, ToolKind, ToolStarted, TurnDiffEvent,
+    TurnFinishedEvent, TurnOutcome, TurnStartedEvent, Usage, UsageLimitEvent, is_agent_argument,
+    is_blob_hash, is_invisible_format, sniff_image_type, truncate_event_text, validate_answers,
+    validate_commands, validate_prompt_images, validate_queue, validate_records,
+};
 mod build;
 pub use build::{BuildInfo, COMPATIBILITY, ServerInfo};
 mod control;
@@ -73,7 +93,8 @@ pub use git::{
     GitDiffKind, GitDiffRequest, GitDiffRow, GitFile, GitFileStatus, GitLineStat, GitMergeMethod,
     GitPreviewFile, GitPullRequest, GitPullRequestAction, GitPullRequestFilter, GitPushDestination,
     GitRawDiff, GitRef, GitRefKind, GitReply, GitRepoInfo, GitRequest, GitStatus, GitSummary,
-    GitWorktree, WorktreeAction, WorktreeHook, WorktreeIntent, WorktreeOptions, WorktreeRemoval,
+    GitUpstreamStat, GitWorktree, WorktreeAction, WorktreeHook, WorktreeIntent, WorktreeOptions,
+    WorktreeRemoval,
 };
 
 mod activity;

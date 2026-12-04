@@ -16,8 +16,10 @@ mod grid;
 mod handshake;
 mod predict;
 mod requests;
+mod routes;
 mod screen;
 mod ssh;
+mod thread;
 mod udp;
 
 pub use bridge::Start;
@@ -28,6 +30,7 @@ pub use grid::{RunGrid, ScreenLinks, ScreenPrompts};
 pub use predict::{PredictMode, PredictStats, PredictedCell, Predictor, UNDERLINE_AFTER};
 pub use screen::{ScreenEvent, ScreenLink};
 pub use ssh::{Askpass, SshTarget};
+pub use thread::{ThreadLink, ThreadStreamEvent};
 pub use udp::{UdpRelay, UdpSettings, parse_ports};
 
 mod catalog;

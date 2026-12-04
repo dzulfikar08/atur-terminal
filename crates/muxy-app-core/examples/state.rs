@@ -119,6 +119,15 @@ fn show(output: &mut impl Write, state: &AppState) -> io::Result<()> {
                         browser.url.as_deref().unwrap_or("start page")
                     )?,
                     PaneContent::Settings => writeln!(output, "    Pane {} — settings", pane.id)?,
+                    PaneContent::Thread(ref thread) => writeln!(
+                        output,
+                        "    Pane {} — {} thread, session: {}",
+                        pane.id,
+                        thread.agent.name(),
+                        thread
+                            .session
+                            .map_or_else(|| "none".into(), |id| id.get().to_string())
+                    )?,
                 }
             }
         }

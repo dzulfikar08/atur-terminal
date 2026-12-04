@@ -12,6 +12,8 @@ use crate::settings::{Appearance, Error, Keymap, Result};
 pub struct Settings {
     pub ai: AiSettings,
     pub composer: super::ComposerSettings,
+    /// How agent threads read.
+    pub thread: super::ThreadReadingSettings,
     pub commands: Vec<super::CustomCommand>,
     pub panel_pins: BTreeMap<String, BTreeMap<String, bool>>,
     pub quick_terminal: crate::settings::QuickTerminalSettings,
@@ -222,15 +224,34 @@ impl Settings {
             &toml::to_string_pretty(&Self::default())
                 .map_err(|error| Error::new("settings defaults", error))?,
         )?;
-        let settings: Self = toml::from_str(&source)
-            .map_err(|error| Error::new(path.display().to_string(), error))?;
+        let settings = match toml::from_str::<Self>(&source) {
+            Ok(settings) if settings.validate().is_ok() => settings,
+            Ok(_) | Err(_) => Self::load_around_thread(path, &source)?,
+        };
         settings.validate()?;
+        Ok(settings)
+    }
+
+    /// Loads `source` when its `[thread]` section is wrong: that section
+    /// alone falls back to defaults where its values are bad, and the rest
+    /// of the file is read as strictly as ever (a mistake there still fails).
+    fn load_around_thread(path: &Path, source: &str) -> Result<Self> {
+        let fail = |error: &dyn std::fmt::Display| Error::new(path.display().to_string(), error);
+        let mut table: toml::Table = source.parse().map_err(|error| fail(&error))?;
+        let thread = table.remove("thread");
+        let mut settings: Self = toml::Value::Table(table)
+            .try_into()
+            .map_err(|error| fail(&error))?;
+        if let Some(thread) = thread {
+            settings.thread = super::ThreadReadingSettings::lenient(&thread);
+        }
         Ok(settings)
     }
 
     pub fn validate(&self) -> Result<()> {
         self.quick_terminal.validate()?;
         self.composer.validate()?;
+        self.thread.validate()?;
         self.browser.validate()?;
         self.validate_commands()?;
         self.validate_servers()?;
@@ -268,6 +289,12 @@ impl Settings {
         self.composer.validate()?;
         crate::settings::appearance::save_section(path, "composer", &self.composer)
             .map_err(|error| Error::new("composer", error))
+    }
+
+    pub fn save_thread(&self, path: &Path) -> Result<()> {
+        self.thread.validate()?;
+        crate::settings::appearance::save_section(path, "thread", &self.thread)
+            .map_err(|error| Error::new("thread", error))
     }
 
     pub fn save_browser(&self, path: &Path) -> Result<()> {

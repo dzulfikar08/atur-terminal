@@ -97,13 +97,23 @@ pub(super) fn ssh_target(entry: &ServerEntry) -> std::io::Result<SshTarget> {
 }
 
 impl Servers {
-    /// Boot already asked the local worker to connect, as generation 1.
+    /// Boot already asked the local worker to connect, as generation 1. With
+    /// no local worker, this computer's server stays disconnected.
     /// ssh asks for passwords on `askpass`, a socket path.
-    pub(super) fn new(workers: Workers, local: Worker, askpass: std::path::PathBuf) -> Self {
+    pub(super) fn new(
+        workers: Workers,
+        local: Option<Worker>,
+        askpass: std::path::PathBuf,
+    ) -> Self {
+        let connection = if local.is_some() {
+            ConnectionState::Connecting
+        } else {
+            ConnectionState::Disconnected
+        };
         Self {
             workers,
             passwords: crate::askpass::Passwords::new(askpass),
-            local: Runtime::new(Some(local), ConnectionState::Connecting, 1),
+            local: Runtime::new(local, connection, 1),
             remotes: BTreeMap::new(),
         }
     }
@@ -199,7 +209,7 @@ impl AppModel {
     pub(super) fn start_servers(&mut self, cx: &mut Context<Self>) {
         for entry in self.settings.servers.clone() {
             self.servers.add(&entry, 0);
-            if !entry.password_login {
+            if !entry.password_login || self.main_server() == Some(entry.id) {
                 self.connect_server(entry.id, cx);
             }
         }
@@ -265,9 +275,43 @@ impl AppModel {
     }
 
     /// Projects of servers that are no longer in settings stay in the state,
-    /// hidden, until their server returns.
+    /// hidden, until their server returns. With a main server, this
+    /// computer's projects are hidden: its server never runs.
     pub(crate) fn project_shown(&self, project: &Project) -> bool {
-        project.server_id.is_local() || self.settings.server(project.server_id).is_some()
+        if project.server_id.is_local() {
+            !self.local_off()
+        } else {
+            self.settings.server(project.server_id).is_some()
+        }
+    }
+
+    /// Settings name another computer's server to use instead of this
+    /// computer's, which is then never started or connected.
+    pub(crate) fn local_off(&self) -> bool {
+        self.state.main_server().is_some()
+    }
+
+    /// The server the app uses instead of this computer's.
+    pub(crate) fn main_server(&self) -> Option<ServerId> {
+        self.state.main_server()
+    }
+
+    /// The main server, or this computer's when none is set.
+    pub(crate) fn primary_server(&self) -> ServerId {
+        self.main_server().unwrap_or_else(ServerId::local)
+    }
+
+    /// Nothing of the main server can be shown yet: it hasn't connected since
+    /// it was chosen, so the window waits for it instead of this computer's
+    /// Home.
+    pub(crate) fn waiting_for_main_server(&self) -> Option<ServerId> {
+        self.main_server()
+            .filter(|_| !self.project_shown(self.state.current_project()))
+    }
+
+    /// An attempt to reach `server` is under way.
+    pub(crate) fn server_connecting(&self, server: ServerId) -> bool {
+        self.connection(server) == ConnectionState::Connecting
     }
 
     /// The Home folder of another computer's server, from its catalog; `None`
@@ -303,10 +347,16 @@ impl AppModel {
     }
 
     /// Projects the sidebar and Switch Project list: shown ones, with another
-    /// computer's Home only under the Remote Servers workspace.
+    /// computer's Home only under the Remote Servers workspace. The main
+    /// server's Home is listed like this computer's.
     pub(crate) fn project_listed(&self, project: &Project) -> bool {
+        let main_home = project.home && self.main_server() == Some(project.server_id);
         self.project_shown(project)
-            && (!project.is_remote_home() || self.state.remote_servers_selected())
+            && if main_home {
+                !self.state.remote_servers_selected()
+            } else {
+                !project.is_remote_home() || self.state.remote_servers_selected()
+            }
     }
 
     /// The name settings give another computer's server.
@@ -378,7 +428,7 @@ impl AppModel {
         cx: &mut Context<Self>,
     ) {
         if self.quitting != Quitting::Idle
-            || (server.is_local() && self.server_preferences.control_busy)
+            || (server.is_local() && (self.server_preferences.control_busy || self.local_off()))
         {
             return;
         }
@@ -570,11 +620,12 @@ impl AppModel {
     }
 
     /// Asks the workers to finish their work in flight before quitting: this
-    /// computer's always, and each other server that is connected.
+    /// computer's always, unless a main server replaces it, and each other
+    /// server that is connected. With none to wait for, `flushing` stays empty.
     pub(super) fn flush_servers(&mut self, cx: &mut Context<Self>) -> bool {
         self.flushing.clear();
         for server in self.servers.ids() {
-            if server.is_local() || self.ready(server) {
+            if (server.is_local() && !self.local_off()) || self.ready(server) {
                 if !self.send(server, Work::Flush, cx) {
                     if server.is_local() {
                         return false;

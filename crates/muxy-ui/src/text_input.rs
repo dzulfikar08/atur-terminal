@@ -171,7 +171,7 @@ fn clamp_scroll(
     )
 }
 
-fn word_range_at(text: &str, offset: usize) -> Range<usize> {
+pub(crate) fn word_range_at(text: &str, offset: usize) -> Range<usize> {
     let mut fallback = None;
     for (index, word) in text.split_word_bound_indices() {
         let end = index + word.len();
@@ -665,6 +665,23 @@ impl TextInput {
 
     pub fn insert_at_selection(&mut self, text: &str, cx: &mut Context<Self>) {
         self.replace_selection(text, cx);
+    }
+
+    /// Replaces the bytes `range` of the text, as typing would, and puts
+    /// the caret after what was put in. A range off the text or off a
+    /// character boundary does nothing.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        if range.start > range.end
+            || !self.content.is_char_boundary(range.start)
+            || !self.content.is_char_boundary(range.end)
+        {
+            return;
+        }
+        if let Some(marked) = self.marked_range.take() {
+            self.history
+                .end_composition(self.content[marked].to_string());
+        }
+        self.apply_edit(range, text, false, false, cx);
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {

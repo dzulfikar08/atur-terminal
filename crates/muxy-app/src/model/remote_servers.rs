@@ -138,6 +138,8 @@ pub(crate) struct DeviceForm {
     pub(crate) password_login: bool,
     /// Reaches the server over encrypted UDP, with ssh as the fallback.
     pub(crate) udp: bool,
+    /// This app uses the server instead of this computer's, from next launch.
+    pub(crate) main: bool,
     /// Kept in memory until Atur Terminal quits, so connecting doesn't ask; empty
     /// asks when connecting.
     pub(crate) password: String,
@@ -173,6 +175,7 @@ impl DeviceForm {
             entry.password_login = self.password_login;
             entry.udp = self.udp;
         }
+        entry.main = self.main;
         if let Some(id) = id {
             entry.id = id;
         }

@@ -29,6 +29,8 @@ pub enum MessageKind {
     TerminalInput = 23,
     ScreenData = 24,
     ScreenClosed = 25,
+    ThreadRecords = 26,
+    ThreadClosed = 27,
 }
 
 impl MessageKind {
@@ -60,6 +62,8 @@ impl MessageKind {
             23 => Self::TerminalInput,
             24 => Self::ScreenData,
             25 => Self::ScreenClosed,
+            26 => Self::ThreadRecords,
+            27 => Self::ThreadClosed,
             _ => return Ok(None),
         }))
     }
@@ -88,6 +92,8 @@ impl From<&Message> for MessageKind {
             Message::Mouse(_) => Self::Mouse,
             Message::ScreenData(_) => Self::ScreenData,
             Message::ScreenClosed(_) => Self::ScreenClosed,
+            Message::ThreadRecords(_) => Self::ThreadRecords,
+            Message::ThreadClosed(_) => Self::ThreadClosed,
             Message::CellSize(_) => Self::CellSize,
             Message::ServerRestarting => Self::ServerRestarting,
         }

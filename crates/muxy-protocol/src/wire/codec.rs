@@ -98,8 +98,11 @@ fn fields(
         Message::CellSize(cell) => {
             encoder.array(1)?.encode(cell)?;
         }
-        Message::ScreenClosed(reason) => {
+        Message::ScreenClosed(reason) | Message::ThreadClosed(reason) => {
             encoder.array(1)?.encode(reason)?;
+        }
+        Message::ThreadRecords(records) => {
+            encoder.array(1)?.encode(records)?;
         }
         Message::Input(bytes) | Message::ScreenData(bytes) => {
             encoder.writer_mut().extend_from_slice(bytes);
@@ -212,6 +215,8 @@ fn message(kind: MessageKind, fields: &mut Fields<'_, '_>) -> Result<Message, De
         MessageKind::TerminalInput => Message::TerminalInput(fields.next()?),
         MessageKind::CellSize => Message::CellSize(fields.next()?),
         MessageKind::ScreenClosed => Message::ScreenClosed(fields.next()?),
+        MessageKind::ThreadRecords => Message::ThreadRecords(fields.next()?),
+        MessageKind::ThreadClosed => Message::ThreadClosed(fields.next()?),
         MessageKind::Input | MessageKind::ScreenData => {
             return Err(DecodeError::message("this message is raw bytes, not CBOR"));
         }

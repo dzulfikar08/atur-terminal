@@ -213,6 +213,24 @@ pub enum ShortcutId {
     BrowserZoomReset,
     BrowserCopyUrl,
     BrowserInspect,
+    NewAgentThread,
+    ThreadSend,
+    ThreadNewline,
+    ThreadSteer,
+    ThreadCompletionNext,
+    ThreadCompletionPrevious,
+    ThreadCompletionAccept,
+    ThreadCompletionDismiss,
+    ImportThreads,
+    ImportAllThreads,
+    ThreadCopySelection,
+    ThreadClearSelection,
+    ThreadToggleDiffPanel,
+    ThreadIncreaseTextSize,
+    ThreadDecreaseTextSize,
+    ThreadResetTextSize,
+    ThreadFind,
+    ThreadFindPrevious,
 }
 
 impl ShortcutId {
@@ -1432,5 +1450,126 @@ pub const ALL: &[Shortcut] = &[
         keys: platform_keys!(&["cmd-alt-i"], &["ctrl-shift-i"]),
         contexts: &[Some("Browser")],
         key_contexts: &[&[Some("Browser")]],
+    },
+    Shortcut {
+        id: "new_agent_thread",
+        keys: platform_keys!(&["cmd-shift-a"], &["ctrl-shift-a"]),
+        contexts: &[Some("WorkspaceTabs")],
+        key_contexts: &[&[Some("WorkspaceTabs")]],
+    },
+    // Registered after the text input's own Enter, so it wins in the
+    // thread composer.
+    Shortcut {
+        id: "thread.send",
+        keys: &["enter"],
+        contexts: &[Some("ThreadComposer > MultilineInput")],
+        key_contexts: &[&[Some("ThreadComposer > MultilineInput")]],
+    },
+    Shortcut {
+        id: "thread.newline",
+        keys: &["shift-enter"],
+        contexts: &[Some("ThreadComposer > MultilineInput")],
+        key_contexts: &[&[Some("ThreadComposer > MultilineInput")]],
+    },
+    // Sends into the running turn instead of queueing.
+    Shortcut {
+        id: "thread.steer",
+        keys: platform_keys!(&["cmd-enter"], &["ctrl-enter"]),
+        contexts: &[Some("ThreadComposer > MultilineInput")],
+        key_contexts: &[&[Some("ThreadComposer > MultilineInput")]],
+    },
+    // While `/` or `@` completions show, after the text input's own keys
+    // so these win.
+    Shortcut {
+        id: "thread.completion_next",
+        keys: &["down"],
+        contexts: &[Some("ThreadCompletion > MultilineInput")],
+        key_contexts: &[&[Some("ThreadCompletion > MultilineInput")]],
+    },
+    Shortcut {
+        id: "thread.completion_previous",
+        keys: &["up"],
+        contexts: &[Some("ThreadCompletion > MultilineInput")],
+        key_contexts: &[&[Some("ThreadCompletion > MultilineInput")]],
+    },
+    Shortcut {
+        id: "thread.completion_accept",
+        keys: &["tab"],
+        contexts: &[Some("ThreadCompletion > MultilineInput")],
+        key_contexts: &[&[Some("ThreadCompletion > MultilineInput")]],
+    },
+    Shortcut {
+        id: "thread.completion_dismiss",
+        keys: &["escape"],
+        contexts: &[Some("ThreadCompletion > MultilineInput")],
+        key_contexts: &[&[Some("ThreadCompletion > MultilineInput")]],
+    },
+    Shortcut {
+        id: "import_threads",
+        keys: &[],
+        contexts: &[None],
+        key_contexts: &[],
+    },
+    Shortcut {
+        id: "import_all_threads",
+        keys: &[],
+        contexts: &[None],
+        key_contexts: &[],
+    }, // Copies the text selected in a thread's transcript.
+    Shortcut {
+        id: "thread.copy_selection",
+        keys: platform_keys!(&["cmd-c"], &["ctrl-c"]),
+        contexts: &[Some("ThreadTranscript")],
+        key_contexts: &[&[Some("ThreadTranscript")]],
+    },
+    // Leaves the transcript for the message box.
+    Shortcut {
+        id: "thread.clear_selection",
+        keys: &["escape"],
+        contexts: &[Some("ThreadTranscript")],
+        key_contexts: &[&[Some("ThreadTranscript")]],
+    }, // Shows or hides the diff panel beside a thread's conversation.
+    Shortcut {
+        id: "thread.toggle_diff_panel",
+        keys: platform_keys!(&["cmd-shift-b"], &["ctrl-alt-d"]),
+        contexts: &[Some("ThreadView")],
+        key_contexts: &[&[Some("ThreadView")]],
+    }, // The thread's text size; in a thread these win over the terminal's.
+    Shortcut {
+        id: "thread.increase_text_size",
+        keys: platform_keys!(&["cmd-+", "cmd-=", "cmd-shift-="], &["ctrl-+", "ctrl-="]),
+        contexts: &[Some("ThreadView")],
+        key_contexts: &[
+            &[Some("ThreadView")],
+            &[Some("ThreadView")],
+            &[Some("ThreadView")],
+        ],
+    },
+    Shortcut {
+        id: "thread.decrease_text_size",
+        keys: platform_keys!(&["cmd--"], &["ctrl--"]),
+        contexts: &[Some("ThreadView")],
+        key_contexts: &[&[Some("ThreadView")]],
+    },
+    Shortcut {
+        id: "thread.reset_text_size",
+        keys: platform_keys!(&["cmd-0"], &["ctrl-0"]),
+        contexts: &[Some("ThreadView")],
+        key_contexts: &[&[Some("ThreadView")]],
+    },
+    // Opens the find bar of a thread's transcript; in a thread this wins
+    // over the terminal's find.
+    Shortcut {
+        id: "thread.find",
+        keys: platform_keys!(&["cmd-f"], &["ctrl-f"]),
+        contexts: &[Some("ThreadView")],
+        key_contexts: &[&[Some("ThreadView")]],
+    },
+    // Enter in the find bar goes to the next match; this to the previous.
+    Shortcut {
+        id: "thread.find_previous",
+        keys: &["shift-enter"],
+        contexts: &[Some("ThreadFind")],
+        key_contexts: &[&[Some("ThreadFind")]],
     },
 ];

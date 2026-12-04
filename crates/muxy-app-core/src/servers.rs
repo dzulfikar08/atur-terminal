@@ -188,9 +188,12 @@ impl AppState {
     }
 }
 
+/// The session a pane shows: a terminal's, or an agent thread's, so the
+/// server keeps threads that panes show.
 fn terminal_session(pane: &Pane) -> Option<SessionId> {
-    match pane.content {
-        PaneContent::Terminal { session } => session,
+    match &pane.content {
+        PaneContent::Terminal { session } => *session,
+        PaneContent::Thread(thread) => thread.session,
         PaneContent::Settings | PaneContent::Webview(_) | PaneContent::Browser(_) => None,
     }
 }

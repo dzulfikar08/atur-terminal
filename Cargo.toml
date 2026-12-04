@@ -14,6 +14,9 @@ members = [
     "crates/atur-screen",
     "crates/atur-screen-source",
     "crates/atur-screen-host",
+    "crates/atur-agent",
+    "crates/atur-thread-store",
+    "crates/atur-blob-store",
 ]
 
 # Current boundary policy, not a permanent crate list. Structural changes update
@@ -22,7 +25,7 @@ members = [
 muxy-core = []
 muxy-protocol = []
 muxy-terminal = ["muxy-protocol"]
-muxy-server = ["muxy-core", "muxy-protocol", "muxy-terminal", "atur-screen-source"]
+muxy-server = ["muxy-core", "muxy-protocol", "muxy-terminal", "atur-screen-source", "atur-agent", "atur-thread-store", "atur-blob-store"]
 muxy-app-core = ["muxy-core", "muxy-protocol"]
 muxy-client = ["muxy-core", "muxy-protocol"]
 muxy-cli = ["muxy-core", "muxy-protocol", "muxy-client", "muxy-app-core", "atur-screen-source"]
@@ -32,6 +35,9 @@ atur-mobile = ["atur-screen", "muxy-client", "muxy-protocol"]
 atur-screen = []
 atur-screen-source = []
 atur-screen-host = ["atur-screen-source"]
+atur-agent = []
+atur-thread-store = ["muxy-protocol"]
+atur-blob-store = []
 
 [workspace.metadata.architecture.allowed-dev-dependencies]
 muxy-app = ["muxy-server", "muxy-terminal"]

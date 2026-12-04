@@ -3,7 +3,7 @@ use crate::views::overlays::Overlay;
 use gpui::Context;
 use muxy_protocol::{
     GitAction, GitBaseSwitch, GitBranch, GitFile, GitPullRequest, GitPullRequestAction, GitReply,
-    GitRequest, GitSummary, ProjectId, WorktreeAction, WorktreeIntent,
+    GitRequest, GitSummary, GitUpstreamStat, ProjectId, WorktreeAction, WorktreeIntent,
 };
 use muxy_ui::tr;
 use std::collections::{HashMap, VecDeque};
@@ -14,6 +14,12 @@ pub(crate) struct Repository {
     pub(crate) branches: Vec<GitBranch>,
     pub(crate) files: Vec<GitFile>,
     pub(crate) pull_request: Option<GitPullRequest>,
+    /// The branch's commits against its upstream, read for a new-thread
+    /// screen; `None` until read and where there is nothing to compare with.
+    pub(crate) upstream: Option<GitUpstreamStat>,
+    /// The `origin` remote's URL, read for a thread's "Create PR"; `None`
+    /// until read, with no such remote, and from a server that can't tell.
+    pub(crate) remote_url: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) pending: bool,
     /// The change Git is making now.
@@ -23,8 +29,8 @@ pub(crate) struct Repository {
     pub(crate) loaded: bool,
     reading: Option<GitAction>,
     refresh: VecDeque<GitAction>,
-    read_loaded: [bool; 8],
-    read_errors: [Option<String>; 8],
+    read_loaded: [bool; 10],
+    read_errors: [Option<String>; 10],
     /// The merged pull request number and base while the local base branch is updated.
     post_merge: Option<(u64, String)>,
     removal: Option<muxy_protocol::WorktreeRemoval>,
@@ -57,6 +63,8 @@ pub(crate) enum Presence {
     Found,
 }
 const PULL_REQUEST_SLOT: usize = 5;
+const UPSTREAM_SLOT: usize = 8;
+const REMOTE_URL_SLOT: usize = 9;
 fn read_slot(action: &GitAction) -> Option<usize> {
     match action {
         GitAction::Summary => Some(0),
@@ -66,6 +74,8 @@ fn read_slot(action: &GitAction) -> Option<usize> {
         GitAction::Watch => Some(4),
         GitAction::WorktreeHooks { teardown } => Some(if *teardown { 7 } else { 6 }),
         GitAction::PullRequest(GitPullRequestAction::Info) => Some(PULL_REQUEST_SLOT),
+        GitAction::UpstreamStat => Some(UPSTREAM_SLOT),
+        GitAction::RemoteUrl => Some(REMOTE_URL_SLOT),
         _ => None,
     }
 }
@@ -93,6 +103,12 @@ impl Repository {
         self.removal = None;
         self.merge_removal = MergeRemoval::None;
         self.removal_confirmation = None;
+    }
+
+    /// Why the commits against the upstream could not be read, when the
+    /// server knows the question and failed it.
+    pub(crate) fn upstream_error(&self) -> Option<&String> {
+        self.read_errors[UPSTREAM_SLOT].as_ref()
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -180,17 +196,26 @@ impl AppModel {
     }
 
     pub(super) fn git_invalidated(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        if self.git.current != Some(project) || !self.session_listing_ready() {
+        let draft = self.threads.thread_projects.contains(&project);
+        if (self.git.current != Some(project) && !draft) || !self.session_listing_ready() {
             return;
         }
         let mut actions = vec![GitAction::Summary];
+        if draft {
+            // The commits against the upstream are read again when the
+            // summary shows another branch or commit, or after this app's
+            // own change, not on every file event.
+            actions.push(GitAction::Changes);
+        }
         if let Some(Overlay::Git(picker)) = &self.overlay
             && picker.project == project
         {
             actions.push(picker.kind.action());
         }
         self.queue_git_refresh(project, actions, cx);
-        self.resync_worktrees(project, cx);
+        if self.git.current == Some(project) {
+            self.resync_worktrees(project, cx);
+        }
     }
 
     /// Sends `action`, or queues it behind the running read. Returns whether
@@ -423,6 +448,13 @@ impl AppModel {
                 {
                     repository.refresh.push_back(GitAction::Branches);
                 }
+                if head_changed
+                    && repository.summary.is_some()
+                    && self.threads.thread_projects.contains(&request.project)
+                    && !repository.refresh.contains(&GitAction::UpstreamStat)
+                {
+                    repository.refresh.push_back(GitAction::UpstreamStat);
+                }
                 if head_changed && repository.summary.is_some() {
                     repository.pull_request = None;
                     repository.read_loaded[PULL_REQUEST_SLOT] = false;
@@ -443,6 +475,8 @@ impl AppModel {
                 }
             }
             Ok(GitReply::Changes(files)) => repository.files = files,
+            Ok(GitReply::UpstreamStat(stat)) => repository.upstream = stat,
+            Ok(GitReply::RemoteUrl(url)) => repository.remote_url = url,
             Ok(GitReply::PullRequest(pr)) => repository.pull_request = pr.map(|pr| *pr),
             Ok(GitReply::Removal(expected)) if context_matches || removing_after_merge => {
                 repository.removal = Some(expected);
@@ -534,6 +568,10 @@ impl AppModel {
                     self.git_request(request.project, GitAction::SwitchToBase(base), cx);
                 } else {
                     let mut actions = vec![GitAction::Summary];
+                    if self.threads.thread_projects.contains(&request.project) {
+                        actions.push(GitAction::Changes);
+                        actions.push(GitAction::UpstreamStat);
+                    }
                     if matches!(request.action, GitAction::PullRequest(_)) {
                         actions.push(GitAction::PullRequest(GitPullRequestAction::Info));
                     }
@@ -590,6 +628,22 @@ impl AppModel {
                     if matches!(request.action, GitAction::Summary) {
                         repository.summary = None;
                         repository.loaded = true;
+                    } else if request.action == GitAction::RemoteUrl {
+                        // Without the URL "Create PR" is left out; nothing
+                        // else is worth an error.
+                        repository.remote_url = None;
+                        repository.read_errors[REMOTE_URL_SLOT] = None;
+                    } else if request.action == GitAction::UpstreamStat {
+                        // Nothing to show either way; only a server that does
+                        // not know the question is left unremarked.
+                        repository.upstream = None;
+                        if matches!(
+                            &error,
+                            muxy_client::ClientError::Server(reply)
+                                if reply.code == muxy_protocol::ErrorCode::Unsupported
+                        ) {
+                            repository.read_errors[UPSTREAM_SLOT] = None;
+                        }
                     } else if matches!(
                         request.action,
                         GitAction::PullRequest(GitPullRequestAction::Info)
@@ -688,6 +742,18 @@ impl AppModel {
         self.update_git_picker(cx);
         if matches!(request.action, GitAction::Summary) {
             self.sync_extension_events(cx);
+        }
+        if matches!(
+            request.action,
+            GitAction::Summary
+                | GitAction::Changes
+                | GitAction::Branches
+                | GitAction::UpstreamStat
+                | GitAction::RemoteUrl
+        ) && self.threads.thread_projects.contains(&request.project)
+        {
+            // A new-thread screen shows the branch and the changes.
+            self.push_thread_settings(cx);
         }
         cx.notify();
     }

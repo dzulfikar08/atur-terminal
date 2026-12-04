@@ -30,6 +30,16 @@ impl Catalog {
         }
         state.projects.get(&id).cloned().ok_or_else(unknown)
     }
+    /// Every project, except ones being deleted.
+    pub(crate) fn projects(&self) -> Vec<ProjectDescriptor> {
+        let state = self.lock();
+        state
+            .projects
+            .values()
+            .filter(|project| !state.deleting.contains(&project.id))
+            .cloned()
+            .collect()
+    }
     pub(crate) fn child_at(&self, parent: ProjectId, path: &Path) -> Option<ProjectId> {
         use std::os::unix::ffi::OsStrExt;
         let canonical = path.canonicalize().ok()?;

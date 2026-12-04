@@ -58,13 +58,21 @@ pub struct Registry {
     pub(crate) remote: crate::RemoteAccess,
     udp_offers: Option<crate::UdpOffers>,
     herdr: Option<Arc<crate::herdr::Herdr>>,
+    pub(crate) threads: Arc<crate::thread::Threads>,
 }
 
 impl Registry {
     pub fn new(settings: ServerSettings, events: Sender<ServerEvent>) -> Self {
+        let activity: Arc<crate::activity::Activity> = Arc::default();
+        let catalog = Arc::new(crate::catalog::Catalog::memory());
+        let threads = Arc::new(crate::thread::Threads::temporary(
+            Arc::clone(&activity),
+            Arc::clone(&catalog),
+        ));
         Self {
-            activity: Arc::default(),
-            catalog: Arc::new(crate::catalog::Catalog::memory()),
+            threads,
+            activity,
+            catalog,
             operations: Mutex::new(()),
             git: crate::git::Git::default(),
             files: crate::files::Files::default(),
@@ -100,11 +108,23 @@ impl Registry {
         legacy: crate::LegacyImport,
     ) -> io::Result<Self> {
         let archive = Archive::open(directory, settings.history_budget_bytes)?;
-        let catalog = Arc::new(crate::catalog::Catalog::open(directory, &archive, legacy)?);
+        let threads_root = directory.join("threads");
+        let catalog = Arc::new(crate::catalog::Catalog::open(
+            directory,
+            &archive,
+            legacy,
+            |id| crate::thread::Threads::saved_in(&threads_root, id),
+        )?);
+        let activity = Arc::new(crate::activity::Activity::open(directory)?);
+        let threads = Arc::new(
+            crate::thread::Threads::open(threads_root, Arc::clone(&activity), Arc::clone(&catalog))
+                .with_claude_home(settings.claude_config_dir.clone()),
+        );
         let registry = Self {
-            activity: Arc::new(crate::activity::Activity::open(directory)?),
+            activity,
             catalog,
             archive,
+            threads,
             ..Self::new(settings, events)
         };
         registry.resume_git();
@@ -449,7 +469,15 @@ impl Registry {
         self
     }
 
-    pub fn write_settings(&self, settings: ServerSettings) -> Result<(), ServerError> {
+    pub fn write_settings(&self, mut settings: ServerSettings) -> Result<(), ServerError> {
+        // Clients can't see or change it, so their settings keep the file's.
+        settings.claude_config_dir.clone_from(
+            &self
+                .settings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .claude_config_dir,
+        );
         settings.validate()?;
         let _write = self
             .settings_write
@@ -535,7 +563,7 @@ impl Registry {
             project,
             directory: directory_bytes,
         };
-        if let Err(error) = self.catalog.reserve(operation, &info) {
+        if let Err(error) = self.catalog.reserve(operation, &info, None) {
             lock(&self.sessions).starting.remove(&id);
             self.completed.notify_all();
             return Err(error);
@@ -615,7 +643,15 @@ impl Registry {
         let catalog = Arc::clone(&self.catalog);
         let saved = self.archive.clone();
         let herdr = self.herdr.clone();
+        let threads = Arc::clone(&self.threads);
         move |reason| {
+            // A thread handed to this terminal takes its conversation back,
+            // so its open views unlock. A stopping server leaves it: a herdr
+            // terminal outlives it, and other terminals are given back when
+            // the thread is next used.
+            if reason != ExitReason::ServerStopped {
+                threads.terminal_ended(id, &catalog);
+            }
             // Only a stopping server leaves its herdr terminal running.
             if reason != ExitReason::ServerStopped
                 && let Some(herdr) = &herdr
@@ -919,6 +955,9 @@ impl Registry {
                 continue;
             }
             drop(state);
+            if self.catalog.is_thread(id) {
+                self.threads.discard(id);
+            }
             if let Err(error) = self
                 .archive
                 .discard(id)
@@ -944,6 +983,13 @@ impl Registry {
         if let Some(handle) = self.handle(id) {
             let _ = handle.send(session::SessionCommand::End);
             self.wait_ended(id)?;
+        }
+        if self.catalog.is_thread(id) {
+            self.threads.discard(id);
+            let _ = self.events.send(ServerEvent::SessionEnded {
+                id,
+                reason: ExitReason::Ended,
+            });
         }
         self.archive
             .discard(id)
@@ -991,6 +1037,7 @@ impl Registry {
 
     pub fn shutdown(&self) {
         crate::screen::stop_all();
+        self.threads.stop_all();
         let mut state = lock(&self.sessions);
         if !state.stopping {
             state.stopping = true;
@@ -1034,6 +1081,27 @@ fn saved_content_error(error: &io::Error) -> ServerError {
 mod update_tests {
     use super::*;
 
+    /// Clients can't see the Claude config folder, so settings they write
+    /// keep the one the file named.
+    #[test]
+    fn written_settings_keep_the_claude_config_folder() {
+        let (events, _receiver) = std::sync::mpsc::channel();
+        let registry = Registry::new(
+            ServerSettings {
+                claude_config_dir: Some("/home/me/.claude-hub".into()),
+                ..ServerSettings::default()
+            },
+            events,
+        );
+        let from_client = ServerSettings::from(ServerSettings::default().document());
+        assert_eq!(from_client.claude_config_dir, None);
+        registry.write_settings(from_client).expect("written");
+        assert_eq!(
+            registry.settings().claude_config_dir,
+            Some(PathBuf::from("/home/me/.claude-hub"))
+        );
+    }
+
     #[test]
     fn creation_racing_idle_shutdown_is_either_preserved_or_rejected() {
         for _ in 0..8 {
@@ -1070,6 +1138,8 @@ mod update_tests {
 #[cfg(test)]
 #[path = "registry/recovery.rs"]
 mod recovery;
+#[path = "registry/threads.rs"]
+mod threads;
 
 fn session_directory(directory: &Path) -> Result<ServerPath, ServerError> {
     let bytes = directory.as_os_str().as_bytes();

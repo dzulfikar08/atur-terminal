@@ -10,6 +10,42 @@ tool you already have.
 - **Changes:** see changed files with line counts. Stage, unstage, or discard
   them, one at a time or all at once.
 
+## New thread screen
+
+A new [agent thread](../tech/agent-threads.md) shows the project's repository
+under its message box and in its project card, where you can:
+
+- pick **Current checkout** or **New worktree**: the thread then starts in a new
+  worktree on a new branch named after your first message;
+- pick or create a **branch**. Switching asks first when there are uncommitted
+  changes, which come with you. For a new worktree the picker chooses the
+  branch it starts from;
+- see what the branch adds against its upstream (**Changes vs origin/main**)
+  beside the uncommitted changes;
+- **Commit & push** from the card: type a message, then Commit, Commit & push
+  or Push. Push never forces, sets the upstream on the first push, and Git's
+  errors show in the card;
+- **Open in** an editor or the file manager (VS Code and Cursor also open a
+  project on a server you reach over SSH), remembering your last choice.
+
+## Thread header
+
+A started thread's header has the same tools, at the right of its title:
+
+- **Rename:** double-click the title (or **Rename** in the `…` menu), type, and
+  press Enter; Escape cancels. A title you set stays: the agent no longer
+  renames the thread.
+- the current **branch**, which opens the branch picker while the agent is
+  idle (it is plain text while the agent works);
+- **Open in** an editor or the file manager for the thread's folder (its
+  worktree, when it has one);
+- **Git**: Commit, Commit & push, Push and **Create PR**, which opens GitHub's
+  or GitLab's page for a pull request of the branch in your browser (hidden
+  for other hosts; no `gh` needed);
+- the diff panel, with the number of changed files.
+
+On a narrow window the less important items move into the `…` menu.
+
 ## Commit and push
 
 **Commit** asks the AI for a commit message, then commits. Before it starts,
@@ -32,6 +68,12 @@ primary checkout.
 
 Pull request features need the [`gh`](https://cli.github.com) CLI, installed and
 signed in on the project's server.
+
+The thread header's pull request link opens the compare page on `github.com`,
+`gitlab.com`, and on hosts whose name starts with `github.` or `gitlab.`
+(enterprise installs). The match is by host prefix, so a remote such as
+`github.com.example.net` is treated as GitHub too; the remote is your own
+configuration, so Atur Terminal doesn't second-guess it.
 
 ## AI tools
 

@@ -159,6 +159,15 @@ pub enum GitAction {
         #[n(2)]
         expected_tree: String,
     },
+    /// What this branch's commits add up to against its upstream branch, or
+    /// against the remote's default branch when it has no upstream.
+    #[n(37)]
+    UpstreamStat,
+    /// The URL of the `origin` remote, as the repository stores it, for
+    /// building the host's compare page. Answered with
+    /// [`GitReply::RemoteUrl`].
+    #[n(38)]
+    RemoteUrl,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Encode, Decode)]
@@ -441,6 +450,13 @@ pub enum GitReply {
         #[n(1)]
         message: String,
     },
+    /// `None` when the branch has nothing to compare against: no upstream
+    /// and no remote default branch, or a detached HEAD.
+    #[n(21)]
+    UpstreamStat(#[n(0)] Option<GitUpstreamStat>),
+    /// The URL of the `origin` remote; `None` when the repository has none.
+    #[n(22)]
+    RemoteUrl(#[n(0)] Option<String>),
 }
 
 impl GitRequest {

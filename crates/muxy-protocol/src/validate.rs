@@ -72,7 +72,7 @@ impl Message {
                     Err(ErrorCode::BadRequest)
                 }
             }
-            Self::ScreenClosed(reason) => {
+            Self::ScreenClosed(reason) | Self::ThreadClosed(reason) => {
                 if reason.len() <= MAX_SCREEN_REASON {
                     Ok(())
                 } else {
@@ -118,6 +118,12 @@ impl Message {
                 }
             }
             Self::FilesChanged { changes, .. } => changes.validate(),
+            Self::ThreadRecords(records) => {
+                if records.is_empty() {
+                    return Err(ErrorCode::BadRequest);
+                }
+                crate::agent::validate_records(records)
+            }
             Self::SessionMetadata { metadata, .. } => validate_path(&metadata.directory),
             Self::Changed { .. }
             | Self::GitChanged { .. }
@@ -178,6 +184,7 @@ fn validate_request(body: &RequestBody) -> Result<(), ErrorCode> {
             }
         }
         RequestBody::Git(request) => request.validate(),
+        RequestBody::Agent(request) => request.validate(),
         RequestBody::Files(request) => request.validate(),
         RequestBody::ListFolders(path) => crate::validate_folder_path(path),
         RequestBody::Upload(chunk) => chunk.validate(),
@@ -274,6 +281,7 @@ fn validate_reply(body: &ReplyBody) -> Result<(), ErrorCode> {
             }
         }
         ReplyBody::Files(reply) => reply.validate(),
+        ReplyBody::Agent(reply) => reply.validate(),
         ReplyBody::Folders(names) => crate::validate_folder_names(names),
         ReplyBody::Uploaded(path) => crate::validate_uploaded(path.as_ref()),
         ReplyBody::Exec(reply) => reply.validate(),

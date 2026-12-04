@@ -594,6 +594,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "atur-agent"
+version = "2.0.0-beta-0"
+dependencies = [
+ "base64 0.22.1",
+ "log",
+ "rustix 1.1.4",
+ "serde_json",
+]
+
+[[package]]
+name = "atur-blob-store"
+version = "2.0.0-beta-0"
+dependencies = [
+ "image",
+ "sha2 0.10.9",
+ "tempfile",
+ "webp",
+]
+
+[[package]]
 name = "atur-mobile"
 version = "2.0.0-beta-0"
 dependencies = [
@@ -637,6 +657,17 @@ dependencies = [
  "rustix 1.1.4",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "atur-thread-store"
+version = "2.0.0-beta-0"
+dependencies = [
+ "log",
+ "minicbor",
+ "muxy-protocol",
+ "tempfile",
+ "zstd",
 ]
 
 [[package]]
@@ -4362,6 +4393,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libwebp-sys"
+version = "0.9.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54cd30df7c7165ce74a456e4ca9732c603e8dc5e60784558c1c6dc047f876733"
+dependencies = [
+ "cc",
+ "glob",
+]
+
+[[package]]
 name = "libz-sys"
 version = "1.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4710,6 +4751,7 @@ dependencies = [
  "muxy-terminal",
  "muxy-ui",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "xim-ctext",
  "zed-reqwest",
@@ -4724,6 +4766,7 @@ dependencies = [
  "icu_plurals",
  "icu_provider",
  "image",
+ "log",
  "muxy-core",
  "muxy-protocol",
  "qrcodegen",
@@ -4800,8 +4843,12 @@ dependencies = [
 name = "muxy-server"
 version = "2.0.0-beta-0"
 dependencies = [
+ "atur-agent",
+ "atur-blob-store",
  "atur-screen-source",
+ "atur-thread-store",
  "getrandom 0.3.4",
+ "image",
  "libproc",
  "log",
  "muxy-core",
@@ -4812,7 +4859,9 @@ dependencies = [
  "postcard",
  "rcgen",
  "regex",
+ "resvg",
  "ring",
+ "rusqlite",
  "rustix 1.1.4",
  "serde",
  "serde_json",
@@ -9308,6 +9357,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "webp"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c071456adef4aca59bf6a583c46b90ff5eb0b4f758fc347cea81290288f37ce1"
+dependencies = [
+ "libwebp-sys",
+]
+
+[[package]]
 name = "webview2-com"
 version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10704,6 +10762,34 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "8.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
 
 [[package]]
 name = "zune-core"

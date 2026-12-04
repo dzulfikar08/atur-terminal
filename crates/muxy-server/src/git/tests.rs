@@ -9,6 +9,7 @@ use muxy_protocol::{
     WorktreeIntent,
 };
 use std::sync::mpsc;
+mod checkpoint;
 mod worktree_concurrency;
 mod worktree_hooks;
 mod worktree_pruning;
@@ -456,6 +457,7 @@ fn durable_receipts_recover_after_restart_and_recheck_storage_on_replay() {
 
 mod extensions;
 mod review;
+mod upstream_stat;
 
 #[test]
 fn repository_reads_overlap_and_mutations_wait_for_readers() {

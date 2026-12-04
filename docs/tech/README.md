@@ -41,5 +41,7 @@ The big ideas:
 4. [UDP transport](./udp-transport.md): the mosh-style connection for slow and
    unreliable networks, and how it was measured.
 5. [herdr backend](./herdr-backend.md): running terminals in a herdr server so they outlive the Atur Terminal server.
-6. [Decisions](./decisions.md): the key choices and why they were made.
-7. [Constraints](./constraints.md): supported platforms and hard-won lessons.
+6. [Agent threads](./agent-threads.md): driving Claude Code, Z.ai, Codex and
+   ACP agents through their protocols instead of a terminal.
+7. [Decisions](./decisions.md): the key choices and why they were made.
+8. [Constraints](./constraints.md): supported platforms and hard-won lessons.

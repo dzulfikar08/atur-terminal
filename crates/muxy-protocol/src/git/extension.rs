@@ -18,6 +18,23 @@ pub struct GitRepoInfo {
     pub current_branch: Option<String>,
 }
 
+/// The commits of a branch against the branch they are compared with:
+/// `git diff --numstat <reference>...HEAD`, so only what the branch added
+/// since it left that branch.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Encode, Decode)]
+pub struct GitUpstreamStat {
+    /// The branch compared with, such as `origin/main`.
+    #[n(0)]
+    pub reference: String,
+    /// Files the commits change.
+    #[n(1)]
+    pub files: u32,
+    #[n(2)]
+    pub additions: u64,
+    #[n(3)]
+    pub deletions: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Encode, Decode)]
 pub struct GitStatus {
     #[n(0)]

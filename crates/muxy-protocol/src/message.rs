@@ -91,6 +91,12 @@ pub enum Message {
     ScreenData(Vec<u8>),
     /// The server ended a screen stream; the reason is empty when the client asked.
     ScreenClosed(String),
+    /// New records of the thread open on this channel, oldest first. The
+    /// client acknowledges the last record's `seq` with `FrameAck`.
+    ThreadRecords(Vec<crate::ThreadRecord>),
+    /// The server closed the thread channel, such as when the thread was
+    /// handed to a terminal or ended. The reason is empty for a normal end.
+    ThreadClosed(String),
 }
 
 impl Message {
@@ -119,6 +125,8 @@ impl Message {
             | Self::Mouse(_)
             | Self::ScreenData(_)
             | Self::ScreenClosed(_)
+            | Self::ThreadRecords(_)
+            | Self::ThreadClosed(_)
             | Self::CellSize(_) => ChannelKind::Session,
         }
     }

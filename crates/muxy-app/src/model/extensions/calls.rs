@@ -330,7 +330,7 @@ impl AppModel {
             return;
         }
         self.extensions.next += 1;
-        let home = self.state.home();
+        let home = self.state.main_home();
         let request = ExecRequest {
             job: self.extensions.next,
             project: home.id,
@@ -400,6 +400,10 @@ impl AppModel {
 
     /// `projects.create`: optionally creates the folder on the server first.
     fn create_extension_project(&mut self, call: Call, cx: &mut Context<Self>) {
+        if self.local_off() {
+            let error = "projects open on another computer's server, not this one";
+            return call.reply.send(Err(error.into()), cx);
+        }
         let mut workspace = None;
         if let Some(identifier) = call.args["workspace"]
             .as_str()
@@ -463,7 +467,7 @@ impl AppModel {
         self.extensions.next += 1;
         let request = ExecRequest {
             job: self.extensions.next,
-            project: self.state.home().id,
+            project: self.state.main_home().id,
             argv: vec![
                 "/bin/mkdir".into(),
                 "-p".into(),

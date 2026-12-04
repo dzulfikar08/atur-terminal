@@ -59,6 +59,22 @@ Server settings apply to everyone using that server. Change them in
 Shells start as login shells. Changes apply to new terminals. A new history
 budget applies to saved history after the server restarts.
 
+One more key lives only in `server.toml`, read when the server starts:
+
+| Setting | `server.toml` key | Default |
+| --- | --- | --- |
+| Claude Code config folder for new Claude threads | `claude_config_dir` | the server's `CLAUDE_CONFIG_DIR`, else `~/.claude` |
+
+For example `claude_config_dir = "~/.claude-hub"`. It matters when the
+signed-in Claude Code config isn't the default and the server can be started
+without your shell's environment, such as over SSH from another computer:
+new Claude threads then still use the right login and sessions. Threads keep
+the folder they started with, and one continued from a terminal uses that
+terminal's. Settings changed from the app keep it. Don't set it to
+`~/.claude`: naming that folder makes Claude Code read its login from
+`~/.claude/.claude.json` instead of `~/.claude.json`, so it looks signed out.
+Leave the key out for the default.
+
 ## Shell integration
 
 Shell integration lets Atur Terminal track each terminal's folder, jump between prompts,

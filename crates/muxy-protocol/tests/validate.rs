@@ -50,7 +50,10 @@ fn every_request_with_a_size_validates_it() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
-    use muxy_protocol::{FilesAction, FilesReply, GitAction, GitPullRequestAction, GitReply};
+    use muxy_protocol::{
+        AgentReply, AgentRequest, FilesAction, FilesReply, GitAction, GitPullRequestAction,
+        GitReply,
+    };
 
     let mut seen = BTreeSet::new();
     for message in Message::samples() {
@@ -133,6 +136,179 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
                 ChannelKind::Session,
             ),
             Message::ScreenClosed(_) => ("ScreenClosed", ChannelKind::Session),
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::HandedOff(_))
+                }) =>
+            {
+                ("ThreadHandOffs", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::Linked(_))
+                }) =>
+            {
+                ("ThreadLinks", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records
+                    .iter()
+                    .any(|record| matches!(record.event, muxy_protocol::ThreadEvent::Image(_))) =>
+            {
+                ("ThreadImages", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::Configured(_))
+                }) =>
+            {
+                ("ThreadSettingsChanged", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::Commands(_))
+                }) =>
+            {
+                ("ThreadCommands", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(
+                        record.event,
+                        muxy_protocol::ThreadEvent::QuestionRequested(_)
+                    )
+                }) =>
+            {
+                ("ThreadQuestion", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::PlanProposed(_))
+                }) =>
+            {
+                ("ThreadPlanProposed", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::Compacted(_))
+                }) =>
+            {
+                ("ThreadCompacted", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::UsageLimit(_))
+                }) =>
+            {
+                ("ThreadUsageLimit", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::Checkpoint(_))
+                }) =>
+            {
+                ("ThreadCheckpoint", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::Rewound(_))
+                }) =>
+            {
+                ("ThreadRewound", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(
+                        record.event,
+                        muxy_protocol::ThreadEvent::QuestionResolved(_)
+                    )
+                }) =>
+            {
+                ("ThreadQuestionResolved", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records
+                    .iter()
+                    .any(|record| matches!(record.event, muxy_protocol::ThreadEvent::Queue(_))) =>
+            {
+                ("ThreadQueue", ChannelKind::Session)
+            }
+            Message::ThreadRecords(_) => ("ThreadRecords", ChannelKind::Session),
+            Message::ThreadClosed(_) => ("ThreadClosed", ChannelKind::Session),
+            Message::Request {
+                body: RequestBody::Agent(request),
+                ..
+            } => (
+                match request {
+                    AgentRequest::ListAgents => "ListAgents",
+                    AgentRequest::Start(start) if start.link.is_some() => "StartLinkedThread",
+                    AgentRequest::Start(_) => "StartThread",
+                    AgentRequest::Open { .. } => "OpenThread",
+                    AgentRequest::History { .. } => "ThreadHistory",
+                    AgentRequest::Prompt { .. } => "ThreadPrompt",
+                    AgentRequest::Interrupt(_) => "ThreadInterrupt",
+                    AgentRequest::Answer { .. } => "ThreadAnswer",
+                    AgentRequest::OpenInTerminal(_) => "OpenInTerminal",
+                    AgentRequest::FromTerminal(_) => "ThreadFromTerminal",
+                    AgentRequest::SetLink { link: Some(_), .. } => "SetThreadLink",
+                    AgentRequest::SetLink { link: None, .. } => "ClearThreadLink",
+                    AgentRequest::Blob { .. } => "ThreadBlob",
+                    AgentRequest::ListImports => "ListImports",
+                    AgentRequest::Import(_) => "ImportThread",
+                    AgentRequest::ImportAll => "ImportAll",
+                    AgentRequest::ListThreads => "ListThreads",
+                    AgentRequest::Configure { .. } => "ConfigureThread",
+                    AgentRequest::Queued { .. } => "ChangeQueuedPrompt",
+                    AgentRequest::SetTitle { .. } => "SetThreadTitle",
+                    AgentRequest::Rewind { .. } => "RewindThread",
+                    AgentRequest::Fork { .. } => "ForkThread",
+                    AgentRequest::RestoreFiles { .. } => "RestoreThreadFiles",
+                    AgentRequest::FindFiles { .. } => "FindFiles",
+                    AgentRequest::AnswerQuestion {
+                        answers: Some(_), ..
+                    } => "AnswerQuestion",
+                    AgentRequest::AnswerQuestion { answers: None, .. } => "DeclineQuestion",
+                },
+                ChannelKind::Control,
+            ),
+            Message::Reply {
+                body: ReplyBody::Agent(AgentReply::Opened(opened)),
+                ..
+            } if opened.info.terminal.is_some() => ("ThreadOpenedInTerminal", ChannelKind::Control),
+            Message::Reply {
+                body: ReplyBody::Agent(AgentReply::Opened(opened)),
+                ..
+            } if opened.info.link.is_some() => ("ThreadOpenedLinked", ChannelKind::Control),
+            Message::Reply {
+                body: ReplyBody::Agent(AgentReply::Opened(opened)),
+                ..
+            } if !opened.info.pending_questions.is_empty() => {
+                ("ThreadOpenedQuestion", ChannelKind::Control)
+            }
+            Message::Reply {
+                body: ReplyBody::Agent(reply),
+                ..
+            } => (
+                match reply {
+                    AgentReply::Agents(_) => "Agents",
+                    AgentReply::Started(_) => "ThreadStarted",
+                    AgentReply::Opened(_) => "ThreadOpened",
+                    AgentReply::History(_) => "ThreadPage",
+                    AgentReply::Accepted => "ThreadAccepted",
+                    AgentReply::Blob(_) => "ThreadBlobChunk",
+                    AgentReply::Imports(_) => "Imports",
+                    AgentReply::ImportedAll(_) => "ImportedAll",
+                    AgentReply::Threads(_) => "Threads",
+                    AgentReply::Files(_) => "FoundFiles",
+                },
+                ChannelKind::Control,
+            ),
+            Message::Reply {
+                body: ReplyBody::ProjectSessions(sessions),
+                ..
+            } if sessions.sessions.iter().any(|s| s.thread.is_some()) => {
+                ("ThreadSessions", ChannelKind::Control)
+            }
             Message::Request {
                 body: RequestBody::OfferUdp,
                 ..
@@ -383,6 +559,8 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
                     GitAction::CommitStaged { .. } => "GitCommitStaged",
                     GitAction::PublishBranch { .. } => "GitPublishBranch",
                     GitAction::SwitchToBase(_) => "GitSwitchToBase",
+                    GitAction::UpstreamStat => "GitUpstreamStat",
+                    GitAction::RemoteUrl => "GitRemoteUrl",
                     GitAction::PullRequest(GitPullRequestAction::UpdateBranch { .. }) => {
                         "GitUpdatePrBranch"
                     }
@@ -421,6 +599,8 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
                 match reply {
                     GitReply::ChangesPreview(_) => "GitChangesPreviewReply",
                     GitReply::BaseSwitch(_) => "GitBaseSwitchReply",
+                    GitReply::UpstreamStat(_) => "GitUpstreamStatReply",
+                    GitReply::RemoteUrl(_) => "GitRemoteUrlReply",
                     GitReply::Diff(_) => "GitDiffReply",
                     _ => "GitReply",
                 },
@@ -516,6 +696,10 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
             "GitPublishBranch",
             "GitSwitchToBase",
             "GitBaseSwitchReply",
+            "GitUpstreamStat",
+            "GitUpstreamStatReply",
+            "GitRemoteUrl",
+            "GitRemoteUrlReply",
             "GitUpdatePrBranch",
             "CatalogChanged",
             "SessionsChanged",
@@ -598,6 +782,61 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
             "ScreenData",
             "ScreenDataEmpty",
             "ScreenClosed",
+            "ThreadRecords",
+            "ThreadHandOffs",
+            "ThreadLinks",
+            "ThreadClosed",
+            "ListAgents",
+            "StartThread",
+            "OpenThread",
+            "ThreadHistory",
+            "ThreadImages",
+            "ThreadPrompt",
+            "ThreadInterrupt",
+            "ThreadAnswer",
+            "ThreadBlob",
+            "ThreadBlobChunk",
+            "ListImports",
+            "ImportThread",
+            "Imports",
+            "ImportAll",
+            "ImportedAll",
+            "ListThreads",
+            "ConfigureThread",
+            "ThreadSettingsChanged",
+            "ThreadQueue",
+            "ChangeQueuedPrompt",
+            "ThreadCommands",
+            "ThreadQuestion",
+            "ThreadQuestionResolved",
+            "ThreadPlanProposed",
+            "ThreadCompacted",
+            "ThreadUsageLimit",
+            "ThreadCheckpoint",
+            "ThreadRewound",
+            "RewindThread",
+            "ForkThread",
+            "RestoreThreadFiles",
+            "AnswerQuestion",
+            "DeclineQuestion",
+            "ThreadOpenedQuestion",
+            "FindFiles",
+            "FoundFiles",
+            "Threads",
+            "OpenInTerminal",
+            "ThreadFromTerminal",
+            "StartLinkedThread",
+            "SetThreadLink",
+            "ClearThreadLink",
+            "SetThreadTitle",
+            "Agents",
+            "ThreadStarted",
+            "ThreadOpened",
+            "ThreadOpenedInTerminal",
+            "ThreadOpenedLinked",
+            "ThreadPage",
+            "ThreadAccepted",
+            "ThreadSessions",
             "OfferUdp",
             "UdpOffer",
             "ReadAddresses",

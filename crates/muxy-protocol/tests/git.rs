@@ -112,3 +112,79 @@ fn diffs_from_builds_before_the_binary_flag_read_as_text() -> Result<(), Box<dyn
     assert_eq!((diff.additions, diff.deletions, diff.binary), (1, 2, false));
     Ok(())
 }
+
+#[test]
+fn upstream_stat_survives_a_round_trip_and_newer_fields_are_skipped()
+-> Result<(), Box<dyn std::error::Error>> {
+    use muxy_protocol::{GitReply, GitUpstreamStat};
+
+    let stat = GitUpstreamStat {
+        reference: "origin/main".into(),
+        files: 3,
+        additions: 120,
+        deletions: 45,
+    };
+    for reply in [
+        GitReply::UpstreamStat(Some(stat.clone())),
+        GitReply::UpstreamStat(None),
+    ] {
+        let bytes = minicbor::to_vec(&reply)?;
+        assert_eq!(minicbor::decode::<GitReply>(&bytes)?, reply);
+    }
+    let action = minicbor::to_vec(GitAction::UpstreamStat)?;
+    assert_eq!(
+        minicbor::decode::<GitAction>(&action)?,
+        GitAction::UpstreamStat
+    );
+    assert!(
+        GitRequest {
+            project: ProjectId::new(),
+            action: GitAction::UpstreamStat,
+        }
+        .validate()
+        .is_ok()
+    );
+
+    // A build that appended a field after `deletions` is still read.
+    let mut newer = Vec::new();
+    minicbor::Encoder::new(&mut newer)
+        .array(5)?
+        .str("origin/main")?
+        .u32(3)?
+        .u64(120)?
+        .u64(45)?
+        .str("a newer field")?;
+    assert_eq!(minicbor::decode::<GitUpstreamStat>(&newer)?, stat);
+    Ok(())
+}
+
+#[test]
+fn the_remote_url_request_and_reply_have_their_own_numbers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use muxy_protocol::GitReply;
+
+    let action = minicbor::to_vec(GitAction::RemoteUrl)?;
+    // The variant number leads the array, as for the other actions.
+    assert_eq!(minicbor::Decoder::new(&action).array()?, Some(2));
+    assert_eq!(minicbor::Decoder::new(&action[1..]).u32()?, 38);
+    assert_eq!(
+        minicbor::decode::<GitAction>(&action)?,
+        GitAction::RemoteUrl
+    );
+    assert!(
+        GitRequest {
+            project: ProjectId::new(),
+            action: GitAction::RemoteUrl,
+        }
+        .validate()
+        .is_ok()
+    );
+    for reply in [
+        GitReply::RemoteUrl(Some("https://github.com/owner/repo.git".into())),
+        GitReply::RemoteUrl(None),
+    ] {
+        let bytes = minicbor::to_vec(&reply)?;
+        assert_eq!(minicbor::decode::<GitReply>(&bytes)?, reply);
+    }
+    Ok(())
+}

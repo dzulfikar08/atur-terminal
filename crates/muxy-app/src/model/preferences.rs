@@ -202,6 +202,7 @@ impl AppModel {
                 .servers
                 .ids()
                 .into_iter()
+                .filter(|server| !(server.is_local() && self.local_off()))
                 .map(|server| (server, self.server_label(server)))
                 .collect(),
             ai_installed: self
@@ -515,6 +516,18 @@ impl AppModel {
                 }
                 settings.save_worktrees(&path)?;
             }
+            Change::ThreadSpacing(spacing) => {
+                settings.thread.line_spacing = spacing;
+                settings.save_thread(&path)?;
+            }
+            Change::Field("thread-font-size", value) => {
+                settings.thread.font_size = value.trim().parse()?;
+                settings.save_thread(&path)?;
+            }
+            Change::Field("thread-max-width", value) => {
+                settings.thread.max_width = value.trim().parse()?;
+                settings.save_thread(&path)?;
+            }
             Change::Field(id @ ("width" | "height"), value) => {
                 let index = usize::from(id == "height");
                 settings.window.default_size[index] = value.parse()?;
@@ -561,6 +574,7 @@ impl AppModel {
         let language_changed = self.appearance.language != settings.appearance.language;
         self.appearance = settings.appearance.clone();
         self.settings = settings;
+        self.push_thread_settings(cx);
         self.sync_agents_panel(cx);
         self.invalidate_webview_shortcuts();
         if bindings_changed {
@@ -980,6 +994,7 @@ fn change_id(change: &Change) -> &str {
         Change::QuickTerminal(_) => "quick-shortcut",
         Change::Theme(false, _) => "light-theme",
         Change::Theme(true, _) => "dark-theme",
+        Change::ThreadSpacing(_) => "thread-line-spacing",
         Change::Sidebar(_) => "sidebar",
         Change::SidebarVibrancy(_) => "sidebar-vibrancy",
         Change::ExtensionSidebar(_) => "extension-sidebar",

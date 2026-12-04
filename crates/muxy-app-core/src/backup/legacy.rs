@@ -376,3 +376,21 @@ fn is_executable(path: &Path) -> bool {
         && std::fs::metadata(path)
             .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
+
+#[cfg(test)]
+mod server_file_tests {
+    use super::*;
+
+    /// A `server.toml` naming the Claude config folder is read, and
+    /// importing a 1.x shell keeps the folder as written.
+    #[test]
+    fn the_claude_config_folder_survives_a_shell_import() {
+        let server = "shell_integration = true\nclaude_config_dir = \"~/.claude-hub\"\n";
+        let mut report = ImportReport::default();
+        let rewritten = import_shell("command = /bin/sh\n", Some(server), &mut report)
+            .expect("read")
+            .expect("rewritten");
+        assert!(rewritten.contains("default_shell = \"/bin/sh\""));
+        assert!(rewritten.contains("claude_config_dir = \"~/.claude-hub\""));
+    }
+}

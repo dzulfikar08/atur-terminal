@@ -1,0 +1,19 @@
+[package]
+name = "atur-agent"
+description = "Drives coding agents (Claude Code, Codex, ACP agents) over their structured protocols"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+log = "0.4"
+rustix = { version = "1.1.4", features = ["process"] }
+serde_json.workspace = true

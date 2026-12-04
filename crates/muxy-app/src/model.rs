@@ -28,7 +28,11 @@ mod screen;
 mod server_status;
 mod servers;
 pub(crate) use server_status::ServerStatus;
+pub(crate) mod settled_threads;
 mod tabs;
+pub(crate) mod thread_imports;
+pub(crate) mod thread_list;
+pub(crate) mod threads;
 pub(crate) mod tips;
 mod updates;
 pub(crate) use updates::UpdateAction;
@@ -114,6 +118,7 @@ pub(crate) struct AppModel {
     /// The external browser an agent is driving through `atur-term browser`.
     pub(crate) agent_driving: Option<muxy_app_core::browser::BrowserEngine>,
     pub(crate) browsers: browsers::Browsers,
+    pub(crate) threads: threads::Threads,
     pub(crate) panels: muxy_ui::panel::PanelHost,
     pub(crate) composer: composer::ComposerRuntime,
     pub(crate) voice: voice::VoiceRuntime,
@@ -449,6 +454,8 @@ impl AppModel {
             #[cfg(not(test))]
             crate::ai::terminate_all();
             model.close_voice(cx);
+            model.flush_thread_reading(cx);
+            model.flush_settled(cx);
             model.save(cx);
             model.flush_composer(cx)
         });
@@ -479,6 +486,18 @@ impl AppModel {
             muxy_core::capability::Feature::Notifications,
             notifications.capability(),
         );
+        if boot.settings.main_server().is_some() {
+            capabilities.set(
+                muxy_core::capability::Feature::QuickTerminal,
+                muxy_core::capability::Capability::Unavailable(
+                    tr!("The quick terminal needs this computer's server").to_string(),
+                ),
+            );
+        }
+        let mobile_server = boot
+            .settings
+            .main_server()
+            .map_or_else(ServerId::local, |server| server.id);
         let mut model = Self {
             extensions: extensions::Runtime::new(
                 boot.state_path
@@ -491,6 +510,7 @@ impl AppModel {
             ),
             webviews: webviews::Webviews::default(),
             browsers: browsers::Browsers::default(),
+            threads: threads::Threads::default(),
             agent_driving: None,
             panels: muxy_ui::panel::PanelHost::default(),
             composer: composer::ComposerRuntime::new(boot.composer),
@@ -524,7 +544,7 @@ impl AppModel {
             settings: boot.settings,
             terminal: boot.terminal,
             server_preferences: preferences::ServerPreferences::default(),
-            mobile_server: ServerId::local(),
+            mobile_server,
             server_probe: None,
             server_probe_generation: 0,
             server_anchor: Rc::default(),
@@ -598,7 +618,7 @@ impl AppModel {
             _quit: quit,
         };
         if !model.project_shown(model.state.current_project()) {
-            let home = model.state.home().id;
+            let home = model.state.main_home().id;
             let _ = model.state.select_project(home);
         }
         model.sync_agents_panel(cx);
@@ -983,7 +1003,12 @@ impl AppModel {
     /// Opens a terminal tab in `project` and shows it, switching the sidebar's
     /// workspace when it doesn't list the project.
     pub(crate) fn new_tab_in(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        if self.quitting != Quitting::Idle {
+        if self.quitting != Quitting::Idle
+            || self
+                .state
+                .project(project)
+                .is_some_and(|project| !self.project_shown(project))
+        {
             return;
         }
         match self.state.open_terminal_tab(project) {
@@ -1382,6 +1407,13 @@ impl AppModel {
         self.quitting = Quitting::Preserve;
         if !self.flush_servers(cx) {
             self.quitting = Quitting::Idle;
+        } else if self.flushing.is_empty() {
+            // Only a main server that isn't connected: nothing to wait for.
+            if self.save(cx) {
+                cx.quit();
+            } else {
+                self.quitting = Quitting::Idle;
+            }
         }
     }
 
@@ -1389,7 +1421,7 @@ impl AppModel {
         if self.quitting != Quitting::Idle || !self.preferences_before_quit(cx) {
             return;
         }
-        let local = ServerId::local();
+        let local = self.primary_server();
         if !self.ready(local) {
             self.fail(
                 tr!("Connect to the server before ending all sessions").to_string(),
@@ -1398,6 +1430,14 @@ impl AppModel {
             return;
         }
         let mut sessions = self.state.session_references(local);
+        // Agent threads are kept: ending sessions stops their agents only.
+        let threads: HashSet<SessionId> = self
+            .state
+            .thread_places()
+            .into_iter()
+            .filter_map(|place| place.thread.session)
+            .collect();
+        sessions.retain(|session| !threads.contains(session));
         sessions.extend(self.state.pending_discards(local));
         self.quitting = Quitting::EndAll;
         if !self.send(local, Work::EndAll(sessions), cx) {
@@ -1425,7 +1465,11 @@ impl AppModel {
             .find(|pane| pane.id == id)
             .and_then(|pane| match pane.content {
                 PaneContent::Terminal { session } => session,
-                PaneContent::Settings | PaneContent::Webview(_) | PaneContent::Browser(_) => None,
+                // Closing a thread's pane keeps the thread.
+                PaneContent::Settings
+                | PaneContent::Webview(_)
+                | PaneContent::Browser(_)
+                | PaneContent::Thread(_) => None,
             })
     }
 
@@ -1563,7 +1607,7 @@ impl AppModel {
             let _ = self.state.select_workspace(None);
         }
         if !self.project_listed(self.state.current_project()) {
-            let home = self.state.home().id;
+            let home = self.state.main_home().id;
             let _ = self.state.select_project(home);
             self.state.reveal_current_project();
         }
@@ -2256,7 +2300,9 @@ impl AppModel {
                     self.receive_close_checked(tab, session, result, cx);
                 }
             }
-            Update::EndedAll(result) if local => self.finish_end_all(result, cx),
+            Update::EndedAll(result) if server == self.primary_server() => {
+                self.finish_end_all(result, cx);
+            }
             Update::Flushed if self.quitting == Quitting::Preserve => {
                 if self.flushed(server, cx) {
                     if self.save(cx) {
@@ -2568,6 +2614,7 @@ impl AppModel {
                     runtime.activity.dirty = runtime.activity.dirty.max(revision);
                 }
                 self.refresh_activity(server, cx);
+                self.refresh_thread_list(server, cx);
             }
             ClientEvent::Progress { session, progress } => {
                 self.receive_progress(server, session, progress, cx);
@@ -2584,6 +2631,7 @@ impl AppModel {
                     runtime.sessions_revision = runtime.sessions_revision.max(revision);
                 }
                 self.refresh_existing_sessions(cx);
+                self.refresh_thread_list(server, cx);
             }
             ClientEvent::CatalogChanged { revision } => {
                 if let Some(runtime) = self.servers.get_mut(server) {
@@ -2591,6 +2639,7 @@ impl AppModel {
                 }
                 self.refresh_catalog(server, cx);
                 self.refresh_session_picker(cx);
+                self.refresh_thread_list(server, cx);
             }
             ClientEvent::RemoteAccessChanged { .. } => self.remote_access_changed(server, cx),
             ClientEvent::Frame { channel, frame } => {
@@ -2713,7 +2762,7 @@ impl AppModel {
             self.ensure_visible(cx);
             return;
         }
-        let local = ServerId::local();
+        let local = self.primary_server();
         let previous = self.state.clone();
         if let Err(error) = self.state.clear_terminal_panes(local) {
             self.state = previous;
@@ -2760,10 +2809,12 @@ mod tests {
     mod commands;
     mod composer;
     mod detach;
+    mod draft_screen;
     mod find;
     mod git;
     mod layout_drag;
     mod links;
+    mod main_server;
     mod preferences;
     mod project_layouts;
     mod projects;
@@ -2776,6 +2827,7 @@ mod tests {
     mod splits;
     mod tab_groups;
     mod tab_menu;
+    mod threads;
     mod tui;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     mod updates;
@@ -2885,6 +2937,9 @@ mod tests {
             servers,
             ..muxy_app_core::settings::Settings::default()
         };
+        let mut state = state;
+        state.set_main_server(settings.main_server().map(|server| server.id));
+        let work = settings.main_server().is_none().then_some(work);
         (
             Boot {
                 import_message: None,

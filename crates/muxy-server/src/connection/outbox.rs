@@ -160,8 +160,29 @@ struct State {
     window: HashMap<ChannelId, Window>,
     attachments: HashMap<ChannelId, Attachment>,
     screens: HashMap<ChannelId, ScreenStream>,
+    threads: HashMap<ChannelId, ThreadChannel>,
     closed: bool,
 }
+
+/// A client's open agent thread: records waiting for the writer. Its flow
+/// control window is in `State::window`, acknowledged by record number.
+struct ThreadChannel {
+    session: SessionId,
+    queue: VecDeque<muxy_protocol::ThreadRecord>,
+    /// The weight of `queue`.
+    queued: usize,
+    /// Set when the server closes the channel; `ThreadClosed` follows the
+    /// queued records.
+    closing: Option<String>,
+}
+
+/// The most record bytes in one `ThreadRecords` message.
+const THREAD_MESSAGE_BYTES: usize = 1024 * 1024;
+/// The most record bytes a thread channel holds for a client that stopped
+/// reading. Past it the channel closes; the client reopens with `after`.
+const THREAD_QUEUE_BYTES: usize = 16 * 1024 * 1024;
+/// Told to a client whose thread channel closed for that reason.
+const THREAD_BEHIND: &str = "The app fell too far behind; open the thread again.";
 
 pub(crate) struct Outbox {
     state: Mutex<State>,
@@ -171,7 +192,7 @@ pub(crate) struct Outbox {
 }
 
 impl Outbox {
-    pub(super) fn new(changes: Arc<AtomicU64>) -> Self {
+    pub(crate) fn new(changes: Arc<AtomicU64>) -> Self {
         Self {
             state: Mutex::new(State {
                 changes,
@@ -287,10 +308,14 @@ impl Outbox {
                 || (include_channels && state.created.contains(&session))
                 || (include_channels
                     && !state.references.released.contains(&session)
-                    && state
+                    && (state
                         .attachments
                         .values()
-                        .any(|attachment| attachment.handle.info().id == session)))
+                        .any(|attachment| attachment.handle.info().id == session)
+                        || state
+                            .threads
+                            .values()
+                            .any(|thread| thread.session == session))))
     }
 
     pub(crate) fn detach_session(&self, session: SessionId) {
@@ -307,6 +332,15 @@ impl Outbox {
                 channel,
                 &ServerError::new(ErrorCode::UnknownChannel, "pane was closed"),
             );
+        }
+        for thread in state
+            .threads
+            .values_mut()
+            .filter(|thread| thread.session == session)
+        {
+            thread.queue.clear();
+            thread.queued = 0;
+            thread.closing.get_or_insert_with(String::new);
         }
         state.refresh_positions();
         self.ready.notify_one();
@@ -524,8 +558,95 @@ impl Outbox {
         true
     }
 
+    /// Opens an agent thread's channel and queues the reply that names it,
+    /// before any of its records. `false` once the connection closed.
+    pub(crate) fn open_thread(
+        &self,
+        channel: ChannelId,
+        session: SessionId,
+        reply: Message,
+    ) -> bool {
+        let mut state = self.lock();
+        if state.closed {
+            return false;
+        }
+        state.control.push_back(reply);
+        state.threads.insert(
+            channel,
+            ThreadChannel {
+                session,
+                queue: VecDeque::new(),
+                queued: 0,
+                closing: None,
+            },
+        );
+        state.window.insert(channel, Window::default());
+        state.refresh_positions();
+        self.ready.notify_one();
+        true
+    }
+
+    /// Queues records for a thread channel. `false` once the channel or the
+    /// connection is gone, so the thread forgets this client.
+    pub(crate) fn push_thread(
+        &self,
+        channel: ChannelId,
+        records: Vec<muxy_protocol::ThreadRecord>,
+    ) -> bool {
+        let mut state = self.lock();
+        if state.closed {
+            return false;
+        }
+        let Some(thread) = state.threads.get_mut(&channel) else {
+            return false;
+        };
+        if thread.closing.is_some() {
+            return false;
+        }
+        thread.queued += records
+            .iter()
+            .map(|record| crate::thread::weight(&record.event))
+            .sum::<usize>();
+        thread.queue.extend(records);
+        let behind = thread.queued > THREAD_QUEUE_BYTES;
+        if behind {
+            thread.queue.clear();
+            thread.queued = 0;
+            thread.closing = Some(THREAD_BEHIND.to_owned());
+        }
+        self.ready.notify_one();
+        !behind
+    }
+
+    /// Whether a thread channel is open and taking records.
+    pub(crate) fn has_thread(&self, channel: ChannelId) -> bool {
+        let state = self.lock();
+        !state.closed
+            && state
+                .threads
+                .get(&channel)
+                .is_some_and(|thread| thread.closing.is_none())
+    }
+
+    /// Closes a thread channel after its queued records, telling the client
+    /// why (empty for a normal end).
+    pub(crate) fn close_thread(&self, channel: ChannelId, reason: String) {
+        let mut state = self.lock();
+        if let Some(thread) = state.threads.get_mut(&channel)
+            && thread.closing.is_none()
+        {
+            thread.closing = Some(reason);
+            self.ready.notify_one();
+        }
+    }
+
     pub(super) fn detach(&self, channel: ChannelId) -> Result<(), ServerError> {
         let mut state = self.lock();
+        if state.threads.remove(&channel).is_some() {
+            state.window.remove(&channel);
+            state.refresh_positions();
+            return Ok(());
+        }
         if let Some(stream) = state.screens.remove(&channel) {
             drop(state);
             drop(stream);
@@ -570,6 +691,13 @@ impl Outbox {
         for channel in channels {
             state.retire(channel, &error);
         }
+        for thread in state
+            .threads
+            .values_mut()
+            .filter(|thread| thread.session == session)
+        {
+            thread.closing.get_or_insert_with(String::new);
+        }
         state.refresh_positions();
         state
             .control
@@ -610,7 +738,7 @@ impl Outbox {
         true
     }
 
-    pub(super) fn ack(&self, channel: ChannelId, seq: u64) {
+    pub(crate) fn ack(&self, channel: ChannelId, seq: u64) {
         let mut state = self.lock();
         if let Some(stream) = state.screens.get_mut(&channel) {
             // A client cannot have handled more than was sent.
@@ -731,7 +859,7 @@ impl Outbox {
         ScreenInput::Stalled
     }
 
-    pub(super) fn next(&self) -> Option<(ChannelId, Message)> {
+    pub(crate) fn next(&self) -> Option<(ChannelId, Message)> {
         let mut state = self.lock();
         loop {
             if let Some(message) = state.control.pop_front() {
@@ -765,6 +893,9 @@ impl Outbox {
             {
                 window.send(frame.seq, weight(&frame));
                 return Some((channel, Message::Frame(frame)));
+            }
+            if let Some(message) = state.next_thread_message() {
+                return Some(message);
             }
             let screen = state
                 .screens
@@ -818,6 +949,58 @@ impl Outbox {
 }
 
 impl State {
+    /// The next records of a thread channel that its window admits, or the
+    /// close of a channel whose records were all sent.
+    fn next_thread_message(&mut self) -> Option<(ChannelId, Message)> {
+        let channel = self
+            .threads
+            .iter()
+            .find(|(channel, thread)| {
+                thread.queue.front().is_some_and(|record| {
+                    self.window
+                        .get(channel)
+                        .is_some_and(|window| window.admits(crate::thread::weight(&record.event)))
+                }) || (thread.queue.is_empty() && thread.closing.is_some())
+            })
+            .map(|(channel, _)| *channel)?;
+        let thread = self.threads.get_mut(&channel)?;
+        if thread.queue.is_empty() {
+            let reason = thread.closing.take().unwrap_or_default();
+            self.threads.remove(&channel);
+            self.window.remove(&channel);
+            return Some((channel, Message::ThreadClosed(reason)));
+        }
+        // Packed within what the window still admits, at least one record.
+        let room = self
+            .window
+            .get(&channel)
+            .map_or(THREAD_MESSAGE_BYTES, |window| {
+                WINDOW_BYTES
+                    .saturating_sub(window.bytes)
+                    .min(THREAD_MESSAGE_BYTES)
+            });
+        let mut records = Vec::new();
+        let mut bytes = 0;
+        while let Some(record) = thread.queue.front() {
+            let weight = crate::thread::weight(&record.event);
+            if !records.is_empty()
+                && (records.len() == muxy_protocol::MAX_THREAD_RECORDS || bytes + weight > room)
+            {
+                break;
+            }
+            bytes += weight;
+            records.extend(thread.queue.pop_front());
+        }
+        thread.queued = thread.queued.saturating_sub(bytes);
+        let last = records
+            .last()
+            .map_or(0, |record: &muxy_protocol::ThreadRecord| record.seq);
+        if let Some(window) = self.window.get_mut(&channel) {
+            window.send(last, bytes);
+        }
+        Some((channel, Message::ThreadRecords(records)))
+    }
+
     fn refresh_positions(&mut self) {
         if self.closed {
             return;
@@ -828,6 +1011,7 @@ impl State {
             self.attachments
                 .values()
                 .map(|attachment| attachment.handle.id())
+                .chain(self.threads.values().map(|thread| thread.session))
                 .filter(|session| !self.references.released.contains(session)),
         );
         let previous = self.positions.len();
@@ -859,6 +1043,7 @@ impl State {
         self.metadata.clear();
         self.window.clear();
         self.screens.clear();
+        self.threads.clear();
     }
 
     fn retire(&mut self, channel: ChannelId, error: &ServerError) {

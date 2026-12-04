@@ -427,12 +427,21 @@ impl AppModel {
             .state
             .projects()
             .iter()
-            .find(|project| project.parent_id.is_none() && project.directory == directory)
+            .find(|project| {
+                project.parent_id.is_none()
+                    && project.directory == directory
+                    && self.project_shown(project)
+            })
             .map(|project| project.id)
         {
             self.join_active_workspace(existing, cx);
             self.select_project(existing, cx);
             return Ok(existing);
+        }
+        if self.local_off() {
+            return Err(format!(
+                "could not open project at path '{path}': Atur Terminal uses another computer's server"
+            ));
         }
         if !directory.is_dir() {
             return Err(format!("could not open project at path '{path}'"));
@@ -492,6 +501,7 @@ impl AppModel {
                         {
                             Some(PaneContent::Webview(_)) => "extensionWebView",
                             Some(PaneContent::Browser(_)) => "browser",
+                            Some(PaneContent::Thread(_)) => "agentThread",
                             _ => "terminal",
                         };
                         json!({

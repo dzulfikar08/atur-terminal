@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 toml = "1.1"
+log = "0.4"
 muxy-core = { path = "../muxy-core" }
 muxy-protocol = { path = "../muxy-protocol" }
 serde = { version = "1", features = ["derive"] }

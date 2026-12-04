@@ -161,7 +161,15 @@ impl AppModel {
                     |owner| tr!("Owner: %@", owner.to_string()).to_string(),
                 );
                 let directory = String::from_utf8_lossy(&session.info.directory.0);
-                let title = tr!("Terminal %lld", session.info.id.get()).to_string();
+                let title = match &session.thread {
+                    Some(thread) if !thread.title.is_empty() => thread.title.clone(),
+                    Some(thread) => tr!(
+                        "%@ thread",
+                        crate::views::thread::provider_name(thread.provider)
+                    )
+                    .to_string(),
+                    None => tr!("Terminal %lld", session.info.id.get()).to_string(),
+                };
                 if !format!("{title} {directory} {owner}")
                     .to_lowercase()
                     .contains(&query)
@@ -170,7 +178,11 @@ impl AppModel {
                 }
                 let mut row = PickerRow::new(session.info.id.get().to_string(), title);
                 row.detail = Some(directory.into_owned().into());
-                row.leading = Some(PickerLeading::Icon(Icon::Terminal));
+                row.leading = Some(PickerLeading::Icon(if session.thread.is_some() {
+                    Icon::Sparkles
+                } else {
+                    Icon::Terminal
+                }));
                 row.trailing = Some(owner.into());
                 Some(PickerItem::Row(row))
             })
@@ -215,6 +227,10 @@ impl AppModel {
         else {
             return;
         };
+        if let Some(thread) = &session.thread {
+            self.open_thread_session(project, session.info.id, thread.provider, cx);
+            return;
+        }
         self.open_existing_session(project, &session, cx);
     }
 }

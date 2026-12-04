@@ -84,7 +84,7 @@ impl AppModel {
         if self.servers.get(self.mobile_server).is_some() {
             self.mobile_server
         } else {
-            ServerId::local()
+            self.primary_server()
         }
     }
 

@@ -20,6 +20,8 @@ open_enum! {
         Xal = 9,
         Antigravity = 10,
         OhMyPi = 11,
+        /// Claude Code against Z.ai's GLM models.
+        Zai = 12,
     }
 }
 
@@ -38,6 +40,7 @@ impl AgentProvider {
             Self::Xal => "Xal",
             Self::Antigravity => "Antigravity",
             Self::OhMyPi => "Oh My Pi",
+            Self::Zai => "Z.ai",
             Self::Unrecognized(_) => "Agent",
         }
     }

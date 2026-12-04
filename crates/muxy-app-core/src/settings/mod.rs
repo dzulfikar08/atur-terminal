@@ -13,6 +13,7 @@ mod ghostty;
 mod keymap;
 mod quick_terminal;
 mod servers;
+mod thread;
 mod worktrees;
 
 pub use worktrees::{
@@ -40,3 +41,4 @@ pub use ghostty::{
 pub use keymap::Keymap;
 pub use quick_terminal::QuickTerminalSettings;
 pub use servers::ServerEntry;
+pub use thread::{LineSpacing, ThreadReadingSettings};

@@ -1,3 +1,4 @@
+pub(crate) mod checkpoint;
 mod command;
 mod details;
 mod diff;
@@ -11,6 +12,7 @@ mod read;
 mod snapshot;
 #[cfg(test)]
 mod tests;
+mod upstream;
 pub(crate) mod watch;
 mod worktree;
 
@@ -112,6 +114,8 @@ pub(crate) fn is_read(action: &GitAction) -> bool {
             | GitAction::Log { .. }
             | GitAction::Diff(_)
             | GitAction::BranchDiff { .. }
+            | GitAction::UpstreamStat
+            | GitAction::RemoteUrl
             | GitAction::ChangesPreview { .. }
             | GitAction::StagedPreview { .. }
             | GitAction::PullRequest(Pr::Info | Pr::Number | Pr::Diff { .. } | Pr::List { .. })
@@ -220,6 +224,8 @@ impl Registry {
                 validate_branch(directory, base)?;
                 diff::branch(directory, base, *line_limit)
             }
+            GitAction::UpstreamStat => Ok(GitReply::UpstreamStat(upstream::stat(directory)?)),
+            GitAction::RemoteUrl => Ok(GitReply::RemoteUrl(upstream::remote_url(directory))),
             GitAction::ChangesPreview { .. }
             | GitAction::StagedPreview { .. }
             | GitAction::CommitAll { .. }

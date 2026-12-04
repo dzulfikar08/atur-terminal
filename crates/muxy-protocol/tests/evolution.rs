@@ -167,6 +167,34 @@ fn files_actions_and_replies_from_a_newer_build_are_correlated() -> Result<(), B
 }
 
 #[test]
+fn git_actions_and_replies_from_a_newer_build_are_correlated() -> Result<(), Box<dyn Error>> {
+    // Git (request 24) holding [project, action] with an action this build doesn't know.
+    let request = cbor(|e| {
+        e.array(2)?.encode(RequestId(5))?;
+        e.array(2)?.u32(24)?.array(1)?;
+        e.array(2)?.encode(ProjectId::from_u128(1))?;
+        e.array(2)?.u32(900)?.array(1)?.bytes(b"newer")?;
+        Ok(())
+    })?;
+    assert_eq!(
+        decode_one(&frame(MessageKind::Request as u8, CONTROL, &request)?)?,
+        Some((CONTROL, Message::UnsupportedRequest { id: RequestId(5) }))
+    );
+    // A git reply (24) of a kind this build doesn't know.
+    let reply = cbor(|e| {
+        e.array(2)?.encode(RequestId(6))?;
+        e.array(2)?.u32(24)?.array(1)?;
+        e.array(2)?.u32(900)?.array(1)?.bytes(b"newer")?;
+        Ok(())
+    })?;
+    assert_eq!(
+        decode_one(&frame(MessageKind::Reply as u8, CONTROL, &reply)?)?,
+        Some((CONTROL, Message::UnreadableReply { id: RequestId(6) }))
+    );
+    Ok(())
+}
+
+#[test]
 fn unreadable_reply_bodies_are_correlated() -> Result<(), Box<dyn Error>> {
     let payload = cbor(|e| {
         e.array(2)?.encode(RequestId(4))?;

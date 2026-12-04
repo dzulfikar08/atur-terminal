@@ -197,6 +197,9 @@ pub enum RequestBody {
     /// `Feature::SCREEN` know it.
     #[n(47)]
     SetDeviceScreen(#[n(0)] crate::DeviceId, #[n(1)] bool),
+    /// Agent threads. Only servers that list `Feature::AGENT_THREADS` know it.
+    #[n(48)]
+    Agent(#[n(0)] crate::AgentRequest),
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Encode, Decode)]
@@ -319,6 +322,8 @@ pub enum ReplyBody {
     /// The channel of the screen stream that `OpenScreen` asked for.
     #[n(41)]
     ScreenOpened(#[n(0)] ChannelId),
+    #[n(42)]
+    Agent(#[n(0)] crate::AgentReply),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Encode, Decode)]

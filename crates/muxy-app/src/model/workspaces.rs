@@ -81,10 +81,11 @@ impl AppModel {
     /// Whether the workspace filter offers Remote Servers: some listed remote
     /// server's Home is known.
     pub(crate) fn remote_servers_offered(&self) -> bool {
-        self.state
-            .projects()
-            .iter()
-            .any(|project| project.is_remote_home() && self.project_shown(project))
+        self.state.projects().iter().any(|project| {
+            project.is_remote_home()
+                && self.project_shown(project)
+                && self.main_server() != Some(project.server_id)
+        })
     }
 
     /// Opening a project while a workspace is active adds it there, like main.
@@ -111,7 +112,7 @@ impl AppModel {
                 (!project.home || project.is_remote_home())
                     && project.status() == ProjectStatus::Available
             })
-            .map_or(self.state.home().id, |project| {
+            .map_or(self.state.main_home().id, |project| {
                 self.preferred_worktree(project.id)
             });
         self.select_project(target, cx);

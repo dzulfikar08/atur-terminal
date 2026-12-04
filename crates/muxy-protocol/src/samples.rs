@@ -470,6 +470,7 @@ fn changed_samples() -> [Message; 2] {
         .map(|(topic, revision)| Message::Changed { topic, revision })
 }
 
+#[allow(clippy::too_many_lines, reason = "one sample per project message")]
 fn project_samples() -> Vec<Message> {
     use crate::{
         CatalogPage, OperationId, ProjectDescriptor, ProjectId, ProjectIntent, ProjectMutation,
@@ -559,6 +560,7 @@ fn project_samples() -> Vec<Message> {
                         kind: crate::ClientKind::Desktop,
                     }),
                     attached: true,
+                    thread: None,
                 }],
                 next: None,
             }),
@@ -617,7 +619,7 @@ fn close_samples() -> Vec<Message> {
 }
 
 fn git_samples() -> Vec<Message> {
-    vec![
+    let mut samples = vec![
         Message::GitChanged {
             project: crate::ProjectId::from_u128(1),
         },
@@ -669,7 +671,9 @@ fn git_samples() -> Vec<Message> {
                 binary: true,
             })),
         },
-    ]
+    ];
+    samples.extend(git_upstream_samples());
+    samples
 }
 
 /// Samples for reviewing and applying AI-drafted commits and pull requests.
@@ -766,8 +770,46 @@ fn git_review_samples() -> Vec<Message> {
     ]
 }
 
-fn activity_samples(session: SessionId) -> Vec<Message> {
+/// Samples for a branch's commits against its upstream.
+fn git_upstream_samples() -> Vec<Message> {
     vec![
+        Message::Request {
+            id: RequestId(109),
+            body: RequestBody::Git(crate::GitRequest {
+                project: crate::ProjectId::from_u128(1),
+                action: crate::GitAction::UpstreamStat,
+            }),
+        },
+        Message::Reply {
+            id: RequestId(109),
+            body: ReplyBody::Git(crate::GitReply::UpstreamStat(Some(
+                crate::GitUpstreamStat {
+                    reference: "origin/main".into(),
+                    files: 3,
+                    additions: 120,
+                    deletions: 45,
+                },
+            ))),
+        },
+        Message::Request {
+            id: RequestId(110),
+            body: RequestBody::Git(crate::GitRequest {
+                project: crate::ProjectId::from_u128(1),
+                action: crate::GitAction::RemoteUrl,
+            }),
+        },
+        Message::Reply {
+            id: RequestId(110),
+            body: ReplyBody::Git(crate::GitReply::RemoteUrl(Some(
+                "git@github.com:owner/repo.git".into(),
+            ))),
+        },
+    ]
+}
+
+fn activity_samples(session: SessionId) -> Vec<Message> {
+    let mut samples = agent_samples(session, ChannelId(1));
+    samples.extend([
         Message::Changed {
             topic: crate::Topic::Activity,
             revision: 42,
@@ -813,7 +855,8 @@ fn activity_samples(session: SessionId) -> Vec<Message> {
             id: RequestId(3),
             body: ReplyBody::ActivityClaimed(vec![1]),
         },
-    ]
+    ]);
+    samples
 }
 
 fn files_samples() -> Vec<Message> {
@@ -984,4 +1027,875 @@ fn exec_samples() -> Vec<Message> {
             body: ReplyBody::ExecCancelled,
         },
     ]
+}
+
+fn agent_samples(session: SessionId, channel: ChannelId) -> Vec<Message> {
+    let mut samples = agent_request_samples(session);
+    samples.extend(agent_reply_samples(session, channel));
+    samples.extend(hand_off_samples(channel));
+    samples.extend(link_samples(session, channel));
+    samples.extend(thread_settings_samples(session));
+    samples.extend(queue_samples(session));
+    samples.extend(question_samples(session, channel));
+    samples.push(Message::ThreadRecords(vec![crate::ThreadRecord {
+        seq: 45,
+        time: 1_796_000_000_900,
+        event: crate::ThreadEvent::PlanProposed(crate::ItemText {
+            item: "plan1".to_owned(),
+            text: "# Plan\n\n1. Add the setting\n2. Show the card\n".to_owned(),
+        }),
+    }]));
+    samples.push(Message::ThreadRecords(vec![crate::ThreadRecord {
+        seq: 46,
+        time: 1_796_000_001_000,
+        event: crate::ThreadEvent::Compacted(crate::CompactedEvent {
+            automatic: true,
+            tokens_before: 167_000,
+        }),
+    }]));
+    samples.push(Message::ThreadRecords(vec![crate::ThreadRecord {
+        seq: 47,
+        time: 1_796_000_001_100,
+        event: crate::ThreadEvent::UsageLimit(crate::UsageLimitEvent {
+            reached: true,
+            used_percent: 100,
+            resets_at: 1_796_010_000,
+        }),
+    }]));
+    samples.extend(rewind_samples(session));
+    samples.extend(image_samples(session));
+    samples.extend(import_samples());
+    samples
+}
+
+fn sample_approval() -> crate::Approval {
+    crate::Approval {
+        id: "7".to_owned(),
+        kind: crate::ToolKind::Command,
+        title: "cargo test".to_owned(),
+        item: Some("call-1".to_owned()),
+        can_allow_for_session: true,
+    }
+}
+
+fn agent_request_samples(session: SessionId) -> Vec<Message> {
+    use crate::{AgentAccess, AgentDecision, AgentProvider, AgentRequest, StartThread};
+    let project = crate::ProjectId::from_u128(1);
+    let directory = ServerPath(b"/work".to_vec());
+    vec![
+        Message::Request {
+            id: RequestId(1),
+            body: RequestBody::Agent(AgentRequest::ListAgents),
+        },
+        Message::Request {
+            id: RequestId(2),
+            body: RequestBody::Agent(AgentRequest::Start(StartThread {
+                plan: false,
+                project,
+                operation: crate::OperationId::from_u128(2),
+                directory: directory.clone(),
+                agent: AgentProvider::Codex,
+                model: Some("gpt-5.5".to_owned()),
+                access: AgentAccess::Ask,
+                resume: None,
+                prompt: Some("Fix the failing test".to_owned()),
+                link: None,
+                effort: None,
+                fast: false,
+                images: Vec::new(),
+                origin: None,
+            })),
+        },
+        Message::Request {
+            id: RequestId(3),
+            body: RequestBody::Agent(AgentRequest::Open {
+                session,
+                recent: 100,
+                after: Some(4),
+            }),
+        },
+        Message::Request {
+            id: RequestId(4),
+            body: RequestBody::Agent(AgentRequest::History {
+                session,
+                before: 10,
+                max: 50,
+            }),
+        },
+        Message::Request {
+            id: RequestId(5),
+            body: RequestBody::Agent(AgentRequest::Prompt {
+                session,
+                text: "Also update the docs".to_owned(),
+                images: vec![crate::PromptImage {
+                    media_type: "image/png".to_owned(),
+                    data: b"\x89PNG\r\n\x1a\n".to_vec(),
+                }],
+                steer: true,
+            }),
+        },
+        Message::Request {
+            id: RequestId(6),
+            body: RequestBody::Agent(AgentRequest::Interrupt(session)),
+        },
+        Message::Request {
+            id: RequestId(7),
+            body: RequestBody::Agent(AgentRequest::Answer {
+                session,
+                approval: "7".to_owned(),
+                decision: AgentDecision::AllowForSession,
+            }),
+        },
+        Message::Request {
+            id: RequestId(8),
+            body: RequestBody::Agent(AgentRequest::OpenInTerminal(session)),
+        },
+        Message::Request {
+            id: RequestId(9),
+            body: RequestBody::Agent(AgentRequest::FromTerminal(session)),
+        },
+    ]
+}
+
+/// A subagent call and a tool call that runs inside it.
+fn subagent_events() -> Vec<crate::ThreadEvent> {
+    use crate::{ThreadEvent, ToolKind, ToolStarted};
+    vec![
+        ThreadEvent::ToolStarted(ToolStarted {
+            item: "call-3".to_owned(),
+            kind: ToolKind::Subagent,
+            title: "Explore the tests".to_owned(),
+            parent: None,
+        }),
+        ThreadEvent::ToolStarted(ToolStarted {
+            item: "call-4".to_owned(),
+            kind: ToolKind::Read,
+            title: "lib.rs".to_owned(),
+            parent: Some("call-3".to_owned()),
+        }),
+    ]
+}
+
+fn thread_records() -> Vec<crate::ThreadRecord> {
+    use crate::{
+        FileChange, FileChangeKind, FilesChanged, ItemText, ThreadEvent, ThreadRecord,
+        ToolFinished, ToolKind, ToolStarted, TurnOutcome, Usage,
+    };
+    let approval = sample_approval();
+    let item = |text: &str| ItemText {
+        item: "msg-1".to_owned(),
+        text: text.to_owned(),
+    };
+    let events = vec![
+        ThreadEvent::Prompt(crate::PromptEvent {
+            text: "Fix the failing test".to_owned(),
+            images: vec![crate::ImageEvent {
+                item: "prompt-1".to_owned(),
+                hash: "ab".repeat(32),
+                size: 2048,
+                width: 640,
+                height: 480,
+                thumbnail_size: 512,
+            }],
+            steer: false,
+        }),
+        ThreadEvent::Ready(crate::ReadyEvent {
+            agent_session: "019a-session".to_owned(),
+        }),
+        ThreadEvent::TurnStarted(crate::TurnStartedEvent {}),
+        ThreadEvent::TextDelta(item("Looking")),
+        ThreadEvent::Text(item("Looking at the test.")),
+        ThreadEvent::ReasoningDelta(item("The assertion")),
+        ThreadEvent::ToolStarted(ToolStarted {
+            item: "call-1".to_owned(),
+            kind: ToolKind::Command,
+            title: "cargo test".to_owned(),
+            parent: None,
+        }),
+        ThreadEvent::ToolOutput(ItemText {
+            item: "call-1".to_owned(),
+            text: "running 1 test".to_owned(),
+        }),
+        ThreadEvent::ToolFinished(ToolFinished {
+            item: "call-1".to_owned(),
+            ok: true,
+            output: Some("ok".to_owned()),
+        }),
+        ThreadEvent::FilesChanged(FilesChanged {
+            item: "call-2".to_owned(),
+            changes: vec![FileChange {
+                path: "/work/src/lib.rs".to_owned(),
+                kind: FileChangeKind::Update,
+                diff: Some("@@ -1 +1 @@\n-a\n+b\n".to_owned()),
+            }],
+        }),
+        ThreadEvent::TurnDiff(crate::TurnDiffEvent {
+            diff: "diff --git a/src/lib.rs b/src/lib.rs".to_owned(),
+        }),
+        ThreadEvent::ApprovalRequested(approval.clone()),
+        ThreadEvent::ApprovalResolved(crate::ApprovalResolvedEvent {
+            id: "7".to_owned(),
+            decision: Some(crate::AgentDecision::Allow),
+        }),
+        ThreadEvent::Usage(Usage {
+            input_tokens: 1200,
+            cached_input_tokens: 800,
+            output_tokens: 90,
+            context_tokens: 45_000,
+            context_window: 200_000,
+        }),
+        ThreadEvent::Title(crate::TextEvent {
+            text: "Fix the failing test".to_owned(),
+        }),
+        ThreadEvent::Warning(crate::TextEvent {
+            text: "Retrying after a rate limit".to_owned(),
+        }),
+        ThreadEvent::TurnFinished(crate::TurnFinishedEvent {
+            outcome: TurnOutcome::Completed,
+        }),
+        ThreadEvent::TurnFinished(crate::TurnFinishedEvent {
+            outcome: TurnOutcome::Interrupted,
+        }),
+        ThreadEvent::TurnFinished(crate::TurnFinishedEvent {
+            outcome: TurnOutcome::Failed(crate::FailedOutcome {
+                reason: "The agent exited".to_owned(),
+            }),
+        }),
+        ThreadEvent::Exited(crate::ExitedEvent { code: Some(0) }),
+    ];
+    let records: Vec<ThreadRecord> = events
+        .into_iter()
+        .chain(subagent_events())
+        .zip(1..)
+        .map(|(event, seq)| ThreadRecord {
+            seq,
+            time: 1_796_000_000_000 + seq,
+            event,
+        })
+        .collect();
+    records
+}
+
+/// The agents a server offers: one it can start, one it can't.
+fn sample_agents() -> Vec<crate::AgentOption> {
+    use crate::{AgentOption, AgentProvider};
+    vec![
+        AgentOption {
+            provider: AgentProvider::Claude,
+            available: true,
+            reason: None,
+            models: vec![crate::AgentModel {
+                id: "claude-opus-5-5".to_owned(),
+                label: "Claude Opus 5.5".to_owned(),
+                efforts: ["low", "medium", "high", "xhigh", "max"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                default_effort: Some("medium".to_owned()),
+                fast: true,
+            }],
+            commands: sample_commands(),
+            plan: true,
+            history: crate::AgentHistory {
+                rewind: true,
+                fork: true,
+            },
+        },
+        AgentOption {
+            provider: AgentProvider::Zai,
+            available: false,
+            reason: Some("No Z.ai token is set".to_owned()),
+            models: Vec::new(),
+            commands: Vec::new(),
+            plan: false,
+            history: crate::AgentHistory::default(),
+        },
+    ]
+}
+
+fn agent_reply_samples(session: SessionId, channel: ChannelId) -> Vec<Message> {
+    use crate::{
+        AgentProvider, AgentReply, AgentState, ThreadInfo, ThreadOpened, ThreadPage, ThreadSummary,
+    };
+    let project = crate::ProjectId::from_u128(1);
+    let directory = ServerPath(b"/work".to_vec());
+    let records = thread_records();
+    vec![
+        Message::Reply {
+            id: RequestId(1),
+            body: ReplyBody::Agent(AgentReply::Agents(sample_agents())),
+        },
+        Message::Reply {
+            id: RequestId(2),
+            body: ReplyBody::Agent(AgentReply::Started(crate::SessionInfo {
+                project,
+                id: session,
+                directory,
+            })),
+        },
+        Message::Reply {
+            id: RequestId(3),
+            body: ReplyBody::Agent(AgentReply::Opened(Box::new(ThreadOpened {
+                channel,
+                info: ThreadInfo {
+                    provider: AgentProvider::Codex,
+                    title: "Fix the failing test".to_owned(),
+                    state: AgentState::Blocked,
+                    agent_session: Some("019a-session".to_owned()),
+                    model: Some("gpt-5.5".to_owned()),
+                    pending: vec![sample_approval()],
+                    terminal: None,
+                    link: None,
+                    settings: None,
+                    queue: crate::QueueEvent::default(),
+                    commands: Vec::new(),
+                    origin: None,
+                    pending_questions: Vec::new(),
+                },
+                records: records[..2].to_vec(),
+                more_before: false,
+                restart: None,
+            }))),
+        },
+        Message::Reply {
+            id: RequestId(4),
+            body: ReplyBody::Agent(AgentReply::History(ThreadPage {
+                records: records[..1].to_vec(),
+                more_before: true,
+            })),
+        },
+        Message::Reply {
+            id: RequestId(5),
+            body: ReplyBody::Agent(AgentReply::Accepted),
+        },
+        Message::ThreadRecords(records),
+        Message::ThreadClosed("Opened in a terminal".to_owned()),
+        Message::Reply {
+            id: RequestId(6),
+            body: ReplyBody::ProjectSessions(crate::ProjectSessions {
+                revision: 2,
+                sessions: vec![crate::ProjectSession {
+                    info: crate::SessionInfo {
+                        id: session,
+                        project,
+                        directory: ServerPath(b"/work".to_vec()),
+                    },
+                    status: crate::SessionStatus::Live,
+                    owner: None,
+                    attached: false,
+                    thread: Some(ThreadSummary {
+                        provider: AgentProvider::Claude,
+                        title: "Fix the failing test".to_owned(),
+                    }),
+                }],
+                next: None,
+            }),
+        },
+    ]
+}
+
+/// A thread handed to a terminal, and the records of its hand-offs.
+fn hand_off_samples(channel: ChannelId) -> Vec<Message> {
+    use crate::{AgentProvider, AgentReply, AgentState, ThreadInfo, ThreadOpened};
+    vec![
+        Message::Reply {
+            id: RequestId(7),
+            body: ReplyBody::Agent(AgentReply::Opened(Box::new(ThreadOpened {
+                channel,
+                info: ThreadInfo {
+                    provider: AgentProvider::Claude,
+                    title: "Fix the failing test".to_owned(),
+                    state: AgentState::Idle,
+                    agent_session: Some("019a-session".to_owned()),
+                    model: None,
+                    pending: Vec::new(),
+                    terminal: SessionId::new(9),
+                    link: None,
+                    settings: None,
+                    queue: crate::QueueEvent::default(),
+                    commands: Vec::new(),
+                    origin: None,
+                    pending_questions: Vec::new(),
+                },
+                records: Vec::new(),
+                more_before: true,
+                restart: None,
+            }))),
+        },
+        Message::ThreadRecords(
+            [SessionId::new(9), None]
+                .into_iter()
+                .zip(30..)
+                .map(|(terminal, seq)| crate::ThreadRecord {
+                    seq,
+                    time: 1_796_000_000_000 + seq,
+                    event: crate::ThreadEvent::HandedOff(crate::HandedOffEvent { terminal }),
+                })
+                .collect(),
+        ),
+    ]
+}
+
+fn sample_origin() -> crate::ThreadOrigin {
+    crate::ThreadOrigin {
+        label: "Nightly dependency check".to_owned(),
+        trigger: "schedule".to_owned(),
+        url: Some("https://app.diatur.com/settings/automations".to_owned()),
+    }
+}
+
+fn sample_link() -> crate::ThreadLink {
+    crate::ThreadLink {
+        label: "ATUR-11".to_owned(),
+        title: "Link agent threads to issues".to_owned(),
+        url: "https://app.diatur.com/joyodigitama/projects/atur/issues/11".to_owned(),
+    }
+}
+
+/// A screenshot in a thread: the record that refers to it, and reading its
+/// thumbnail.
+fn image_samples(session: SessionId) -> Vec<Message> {
+    use crate::{AgentReply, AgentRequest, BlobChunk, ImageEvent};
+    let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".to_owned();
+    vec![
+        Message::ThreadRecords(vec![crate::ThreadRecord {
+            seq: 50,
+            time: 1_796_000_000_050,
+            event: crate::ThreadEvent::Image(ImageEvent {
+                item: "toolu_01".to_owned(),
+                hash: hash.clone(),
+                size: 48_213,
+                width: 1280,
+                height: 800,
+                thumbnail_size: 6_120,
+            }),
+        }]),
+        Message::Request {
+            id: RequestId(13),
+            body: RequestBody::Agent(AgentRequest::Blob {
+                session,
+                hash,
+                thumbnail: true,
+                offset: 0,
+            }),
+        },
+        Message::Reply {
+            id: RequestId(13),
+            body: ReplyBody::Agent(AgentReply::Blob(BlobChunk {
+                offset: 0,
+                total: 12,
+                bytes: b"RIFF\x04\0\0\0WEBP".to_vec(),
+            })),
+        },
+    ]
+}
+
+/// Another app's conversations listed and one continued as a thread.
+fn import_samples() -> Vec<Message> {
+    use crate::{
+        AgentProvider, AgentReply, AgentRequest, AgentState, ImportSummary, ImportThread,
+        ImportableThread, OperationId, ProjectId, ServerPath, SessionId, ThreadListing,
+    };
+    let source = "9da1a515-ecb2-4f02-98ea-523961ea48a0".to_owned();
+    let project = ProjectId::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    vec![
+        Message::Request {
+            id: RequestId(14),
+            body: RequestBody::Agent(AgentRequest::ListImports),
+        },
+        Message::Reply {
+            id: RequestId(14),
+            body: ReplyBody::Agent(AgentReply::Imports(vec![ImportableThread {
+                source: source.clone(),
+                title: "Reframe Atur Terminal as Atur Build".to_owned(),
+                project: "atur".to_owned(),
+                directory: ServerPath(b"/home/dev/atur".to_vec()),
+                agent: AgentProvider::Claude,
+                updated: 1_796_000_000_000,
+                thread: None,
+                running: false,
+                archived: false,
+                root: ServerPath(b"/home/dev/atur".to_vec()),
+            }])),
+        },
+        Message::Request {
+            id: RequestId(15),
+            body: RequestBody::Agent(AgentRequest::Import(ImportThread {
+                project,
+                operation: OperationId::from_u128(0x0fed_cba9_8765_4321_0fed_cba9_8765_4321),
+                source,
+            })),
+        },
+        Message::Request {
+            id: RequestId(16),
+            body: RequestBody::Agent(AgentRequest::ImportAll),
+        },
+        Message::Reply {
+            id: RequestId(16),
+            body: ReplyBody::Agent(AgentReply::ImportedAll(ImportSummary {
+                projects: 12,
+                icons: 3,
+                threads: 140,
+                running: 2,
+                failed: 1,
+            })),
+        },
+        Message::Request {
+            id: RequestId(17),
+            body: RequestBody::Agent(AgentRequest::ListThreads),
+        },
+        Message::Reply {
+            id: RequestId(17),
+            body: ReplyBody::Agent(AgentReply::Threads(vec![
+                ThreadListing {
+                    session: SessionId::from(NonZeroU64::MIN),
+                    project,
+                    provider: AgentProvider::Claude,
+                    title: "Reframe Atur Terminal as Atur Build".to_owned(),
+                    updated: 1_796_000_000_000,
+                    state: AgentState::Working,
+                },
+                ThreadListing {
+                    session: SessionId::from(NonZeroU64::MAX),
+                    project,
+                    provider: AgentProvider::Codex,
+                    title: "Review Open PR Updates".to_owned(),
+                    updated: 0,
+                    state: AgentState::Idle,
+                },
+            ])),
+        },
+    ]
+}
+
+/// A thread's settings changing: the record that tells open channels and the
+/// request that changes them, with plan mode on.
+fn thread_settings_samples(session: SessionId) -> Vec<Message> {
+    use crate::{AgentAccess, AgentRequest};
+    vec![
+        Message::ThreadRecords(vec![crate::ThreadRecord {
+            seq: 40,
+            time: 1_796_000_000_000,
+            event: crate::ThreadEvent::Configured(crate::ThreadSettings {
+                model: Some("claude-sonnet-5-5".to_owned()),
+                effort: Some("high".to_owned()),
+                fast: false,
+                access: AgentAccess::Full,
+                plan: false,
+            }),
+        }]),
+        Message::Request {
+            id: RequestId(13),
+            body: RequestBody::Agent(AgentRequest::Configure {
+                session,
+                settings: crate::ThreadSettings {
+                    model: Some("claude-sonnet-5-5".to_owned()),
+                    effort: Some("high".to_owned()),
+                    fast: false,
+                    access: AgentAccess::Full,
+                    plan: true,
+                },
+            }),
+        },
+    ]
+}
+
+/// A thread linked to an issue: started with a link, linked and unlinked
+/// later, and the records that tell open channels.
+fn link_samples(session: SessionId, channel: ChannelId) -> Vec<Message> {
+    use crate::{
+        AgentAccess, AgentProvider, AgentReply, AgentRequest, AgentState, StartThread, ThreadInfo,
+        ThreadOpened,
+    };
+    vec![
+        Message::Request {
+            id: RequestId(10),
+            body: RequestBody::Agent(AgentRequest::Start(StartThread {
+                plan: false,
+                project: crate::ProjectId::from_u128(1),
+                operation: crate::OperationId::from_u128(3),
+                directory: ServerPath(b"/work".to_vec()),
+                agent: AgentProvider::Claude,
+                model: None,
+                access: AgentAccess::AcceptEdits,
+                resume: None,
+                prompt: Some("Work on ATUR-11".to_owned()),
+                link: Some(sample_link()),
+                effort: Some("high".to_owned()),
+                fast: true,
+                images: Vec::new(),
+                origin: Some(Box::new(sample_origin())),
+            })),
+        },
+        Message::Request {
+            id: RequestId(11),
+            body: RequestBody::Agent(AgentRequest::SetLink {
+                session,
+                link: Some(sample_link()),
+            }),
+        },
+        Message::Request {
+            id: RequestId(12),
+            body: RequestBody::Agent(AgentRequest::SetLink {
+                session,
+                link: None,
+            }),
+        },
+        Message::Reply {
+            id: RequestId(10),
+            body: ReplyBody::Agent(AgentReply::Opened(Box::new(ThreadOpened {
+                channel,
+                info: ThreadInfo {
+                    provider: AgentProvider::Claude,
+                    title: "Link agent threads to issues".to_owned(),
+                    state: AgentState::Working,
+                    agent_session: Some("019a-session".to_owned()),
+                    model: None,
+                    pending: Vec::new(),
+                    terminal: None,
+                    link: Some(sample_link()),
+                    settings: Some(crate::ThreadSettings {
+                        model: Some("claude-sonnet-5-5".to_owned()),
+                        effort: Some("high".to_owned()),
+                        fast: false,
+                        access: AgentAccess::AcceptEdits,
+                        plan: false,
+                    }),
+                    queue: sample_queue(),
+                    commands: sample_commands(),
+                    origin: Some(sample_origin()),
+                    pending_questions: Vec::new(),
+                },
+                records: Vec::new(),
+                more_before: false,
+                restart: None,
+            }))),
+        },
+        Message::ThreadRecords(
+            [Some(sample_link()), None]
+                .into_iter()
+                .zip(40..)
+                .map(|(link, seq)| crate::ThreadRecord {
+                    seq,
+                    time: 1_796_000_000_000 + seq,
+                    event: crate::ThreadEvent::Linked(crate::LinkedEvent { link }),
+                })
+                .collect(),
+        ),
+    ]
+}
+
+fn sample_queue() -> crate::QueueEvent {
+    crate::QueueEvent {
+        prompts: vec![crate::QueuedPrompt {
+            id: 3,
+            text: "Then update the docs".to_owned(),
+            images: Vec::new(),
+        }],
+        paused: false,
+    }
+}
+
+fn sample_question() -> crate::QuestionRequest {
+    crate::QuestionRequest {
+        id: "q1".to_owned(),
+        item: Some("call-3".to_owned()),
+        questions: vec![
+            crate::Question {
+                header: "Database".to_owned(),
+                text: "Which database should the service use?".to_owned(),
+                options: vec![
+                    crate::QuestionOption {
+                        label: "SQLite".to_owned(),
+                        description: "One file, no server".to_owned(),
+                    },
+                    crate::QuestionOption {
+                        label: "Postgres".to_owned(),
+                        description: "Needs a running server".to_owned(),
+                    },
+                ],
+                multi_select: false,
+                allow_text: true,
+            },
+            crate::Question {
+                header: "Extras".to_owned(),
+                text: "Which extras do you want?".to_owned(),
+                options: vec![crate::QuestionOption {
+                    label: "Tests".to_owned(),
+                    description: String::new(),
+                }],
+                multi_select: true,
+                allow_text: false,
+            },
+        ],
+    }
+}
+
+fn question_samples(session: SessionId, channel: ChannelId) -> Vec<Message> {
+    use crate::{AgentProvider, AgentReply, AgentRequest, AgentState, ThreadInfo, ThreadOpened};
+    vec![
+        Message::ThreadRecords(vec![crate::ThreadRecord {
+            seq: 43,
+            time: 1_796_000_000_700,
+            event: crate::ThreadEvent::QuestionRequested(sample_question()),
+        }]),
+        Message::ThreadRecords(vec![crate::ThreadRecord {
+            seq: 44,
+            time: 1_796_000_000_800,
+            event: crate::ThreadEvent::QuestionResolved(crate::QuestionResolvedEvent {
+                id: "q1".to_owned(),
+                answered: true,
+            }),
+        }]),
+        Message::Request {
+            id: RequestId(16),
+            body: RequestBody::Agent(AgentRequest::AnswerQuestion {
+                session,
+                question: "q1".to_owned(),
+                answers: Some(vec![
+                    crate::QuestionAnswer {
+                        selected: vec!["SQLite".to_owned()],
+                        text: None,
+                    },
+                    crate::QuestionAnswer {
+                        selected: vec!["Tests".to_owned()],
+                        text: Some("and docs".to_owned()),
+                    },
+                ]),
+            }),
+        },
+        Message::Request {
+            id: RequestId(17),
+            body: RequestBody::Agent(AgentRequest::AnswerQuestion {
+                session,
+                question: "q1".to_owned(),
+                answers: None,
+            }),
+        },
+        Message::Reply {
+            id: RequestId(18),
+            body: ReplyBody::Agent(AgentReply::Opened(Box::new(ThreadOpened {
+                channel,
+                info: ThreadInfo {
+                    provider: AgentProvider::Claude,
+                    title: "Pick a database".to_owned(),
+                    state: AgentState::Blocked,
+                    agent_session: None,
+                    model: None,
+                    pending: Vec::new(),
+                    terminal: None,
+                    link: None,
+                    settings: None,
+                    queue: crate::QueueEvent::default(),
+                    commands: Vec::new(),
+                    origin: None,
+                    pending_questions: vec![sample_question()],
+                },
+                records: Vec::new(),
+                more_before: false,
+                restart: None,
+            }))),
+        },
+    ]
+}
+
+fn queue_samples(session: SessionId) -> Vec<Message> {
+    vec![
+        Message::ThreadRecords(vec![crate::ThreadRecord {
+            seq: 42,
+            time: 1_796_000_000_600,
+            event: crate::ThreadEvent::Commands(crate::CommandsEvent {
+                commands: sample_commands(),
+            }),
+        }]),
+        Message::Request {
+            id: RequestId(15),
+            body: RequestBody::Agent(crate::AgentRequest::FindFiles {
+                session,
+                query: "thread".to_owned(),
+                limit: 50,
+            }),
+        },
+        Message::Reply {
+            id: RequestId(15),
+            body: ReplyBody::Agent(crate::AgentReply::Files(vec![
+                "crates/muxy-app/src/views/thread.rs".to_owned(),
+            ])),
+        },
+        Message::ThreadRecords(vec![crate::ThreadRecord {
+            seq: 41,
+            time: 1_796_000_000_500,
+            event: crate::ThreadEvent::Queue(sample_queue()),
+        }]),
+        Message::Request {
+            id: RequestId(14),
+            body: RequestBody::Agent(crate::AgentRequest::Queued {
+                session,
+                id: 3,
+                action: crate::QueueAction::Edit("Then run the tests".to_owned()),
+            }),
+        },
+        Message::Request {
+            id: RequestId(19),
+            body: RequestBody::Agent(crate::AgentRequest::SetTitle {
+                session,
+                title: "Fix the login redirect".to_owned(),
+            }),
+        },
+    ]
+}
+
+fn rewind_samples(session: SessionId) -> Vec<Message> {
+    vec![
+        Message::Request {
+            id: RequestId(20),
+            body: RequestBody::Agent(crate::AgentRequest::Rewind {
+                session,
+                prompt: 12,
+                restore_files: true,
+                text: Some("Use a cookie instead".to_owned()),
+            }),
+        },
+        Message::Request {
+            id: RequestId(21),
+            body: RequestBody::Agent(crate::AgentRequest::Fork {
+                session,
+                at_record: 18,
+            }),
+        },
+        Message::ThreadRecords(vec![crate::ThreadRecord {
+            seq: 48,
+            time: 1_796_000_001_200,
+            event: crate::ThreadEvent::Checkpoint(crate::CheckpointEvent {
+                prompt: 44,
+                files: true,
+                rewind: true,
+                fork: false,
+            }),
+        }]),
+        Message::ThreadRecords(vec![crate::ThreadRecord {
+            seq: 49,
+            time: 1_796_000_001_300,
+            event: crate::ThreadEvent::Rewound(crate::RewoundEvent {
+                to: 44,
+                files: true,
+                saved: Some("refs/atur/threads/2a/before-revert-3-1796000001300".to_owned()),
+                not_restored: vec!["logs".to_owned()],
+            }),
+        }]),
+        Message::Request {
+            id: RequestId(22),
+            body: RequestBody::Agent(crate::AgentRequest::RestoreFiles {
+                session,
+                saved: "refs/atur/threads/2a/before-revert-3-1796000001300".to_owned(),
+            }),
+        },
+    ]
+}
+
+fn sample_commands() -> Vec<crate::AgentCommand> {
+    vec![crate::AgentCommand {
+        name: "review".to_owned(),
+        description: "Review the current changes".to_owned(),
+        hint: "[focus]".to_owned(),
+    }]
 }

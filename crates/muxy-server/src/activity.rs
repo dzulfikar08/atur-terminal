@@ -98,6 +98,14 @@ impl Activity {
         }
     }
 
+    /// The agent detected in a session.
+    pub(crate) fn provider(&self, session: SessionId) -> Option<muxy_protocol::AgentProvider> {
+        lock(&self.state)
+            .agents
+            .get(&session)
+            .map(|agent| agent.provider)
+    }
+
     pub(crate) fn update(&self, mut activity: AgentActivity, completed: bool) {
         let mut state = lock(&self.state);
         if activity.state == AgentState::Done {

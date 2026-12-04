@@ -7,6 +7,11 @@ pub struct ServerSettings {
     pub default_shell: Option<PathBuf>,
     pub shell_integration: bool,
     pub history_budget_bytes: u64,
+    /// The Claude Code config folder new Claude threads use, instead of the
+    /// server's `CLAUDE_CONFIG_DIR`. Only in the settings file: the protocol's
+    /// settings document doesn't carry it, so writing settings keeps it. Read
+    /// when the server starts.
+    pub claude_config_dir: Option<PathBuf>,
 }
 
 impl Default for ServerSettings {
@@ -15,6 +20,7 @@ impl Default for ServerSettings {
             default_shell: None,
             shell_integration: true,
             history_budget_bytes: DEFAULT_HISTORY_BUDGET_BYTES,
+            claude_config_dir: None,
         }
     }
 }
@@ -41,6 +47,16 @@ impl ServerSettings {
                 "shell must be an absolute path; history budget must not exceed 64 GiB",
             )
         })?;
+        if self
+            .claude_config_dir
+            .as_ref()
+            .is_some_and(|folder| !folder.is_absolute())
+        {
+            return Err(crate::ServerError::new(
+                ErrorCode::BadPath,
+                "the Claude config folder must be an absolute path",
+            ));
+        }
         if let Some(shell) = &self.default_shell {
             let metadata = std::fs::metadata(shell).map_err(|error| {
                 crate::ServerError::new(ErrorCode::BadPath, format!("{}: {error}", shell.display()))
@@ -65,6 +81,7 @@ impl From<muxy_protocol::ServerSettingsDoc> for ServerSettings {
                 .map(|path| std::ffi::OsString::from_vec(path.0).into()),
             history_budget_bytes: document.history_budget_bytes,
             shell_integration: document.shell_integration,
+            claude_config_dir: None,
         }
     }
 }

@@ -156,6 +156,7 @@ impl SettingsView {
                 Category::General,
                 Category::QuickTerminal,
                 Category::Composer,
+                Category::Threads,
                 Category::Appearance,
                 Category::Terminal,
                 Category::Keyboard,
@@ -289,6 +290,7 @@ impl SettingsView {
         match category {
             Category::General | Category::Appearance => appearance::rows(self, category, cx),
             Category::Composer => super::composer::rows(self, cx),
+            Category::Threads => super::threads::rows(self, cx),
             Category::Browser => super::browser::rows(self, cx),
             Category::Ai => super::ai::rows(self, cx),
             Category::Backup => super::backup::rows(self, cx),

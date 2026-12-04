@@ -32,6 +32,10 @@ pub struct AppState {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) workspaces: Vec<Workspace>,
     pub(crate) window: WindowState,
+    /// Another computer's server this app uses instead of this computer's,
+    /// from settings. Its Home then stands in for this computer's.
+    #[serde(skip)]
+    pub(crate) main_server: Option<ServerId>,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +179,7 @@ impl AppState {
             projects: stored.projects,
             workspaces: stored.workspaces,
             window,
+            main_server: None,
         };
         let previous_project = state.window.current_project;
         let previous_tab = state.window.selected_tab.get(&previous_project).copied();
@@ -301,13 +306,32 @@ impl AppState {
         self.projects.iter().find(|project| project.id == id)
     }
 
+    /// This computer's Home.
     pub fn home(&self) -> &Project {
         &self.projects[0]
     }
 
+    /// The Home the app falls back to: the main server's once its catalog
+    /// named one, otherwise this computer's.
+    pub fn main_home(&self) -> &Project {
+        self.main_server
+            .and_then(|server| self.server_home(server))
+            .unwrap_or_else(|| self.home())
+    }
+
+    /// Another computer's server used instead of this computer's.
+    pub fn main_server(&self) -> Option<ServerId> {
+        self.main_server
+    }
+
+    /// Set from settings at launch; not saved with the layout.
+    pub fn set_main_server(&mut self, server: Option<ServerId>) {
+        self.main_server = server.filter(|server| !server.is_local());
+    }
+
     pub fn current_project(&self) -> &Project {
         self.project(self.window.current_project)
-            .unwrap_or_else(|| self.home())
+            .unwrap_or_else(|| self.main_home())
     }
 
     pub fn refresh_project_statuses(&mut self) {
@@ -1079,9 +1103,36 @@ impl AppState {
                 *current = session;
                 Ok(())
             }
-            PaneContent::Settings | PaneContent::Webview(_) | PaneContent::Browser(_) => {
-                Err(AppError::NotTerminal(pane))
+            PaneContent::Settings
+            | PaneContent::Webview(_)
+            | PaneContent::Browser(_)
+            | PaneContent::Thread(_) => Err(AppError::NotTerminal(pane)),
+        }
+    }
+
+    /// Records the thread a thread pane started.
+    pub fn set_thread_session(&mut self, pane: PaneId, session: SessionId) -> Result<(), AppError> {
+        match &mut self.pane_mut(pane)?.content {
+            PaneContent::Thread(thread) => {
+                thread.session = Some(session);
+                Ok(())
             }
+            _ => Err(AppError::NotTerminal(pane)),
+        }
+    }
+
+    /// Records the folder a thread pane runs in when it is not its project's.
+    pub fn set_thread_directory(
+        &mut self,
+        pane: PaneId,
+        directory: PathBuf,
+    ) -> Result<(), AppError> {
+        match &mut self.pane_mut(pane)?.content {
+            PaneContent::Thread(thread) => {
+                thread.directory = Some(directory);
+                Ok(())
+            }
+            _ => Err(AppError::NotTerminal(pane)),
         }
     }
 

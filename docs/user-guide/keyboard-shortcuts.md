@@ -32,6 +32,9 @@ For the terminal UI, see [Terminal UI keys](../features/terminal-ui.md#keys).
 | Back / forward | `Cmd+Ctrl+Left` / `Cmd+Ctrl+Right` |
 | Toggle sidebar | `Cmd+B` |
 | Agents panel | `Cmd+Opt+A` |
+| Diff panel of an agent thread | `Cmd+Shift+B` (Linux: `Ctrl+Alt+D`) |
+| Find in an agent thread (Enter next, Shift+Enter previous, Esc close) | `Cmd+F` (Linux: `Ctrl+F`), while a thread has focus |
+| Text size of an agent thread: larger / smaller / default | `Cmd+=` / `Cmd+-` / `Cmd+0` (Linux: `Ctrl`), while a thread has focus |
 | Command palette | `Cmd+Shift+P` |
 | Theme picker | `Cmd+Shift+K` |
 | Settings | `Cmd+,` |

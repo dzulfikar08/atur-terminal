@@ -362,6 +362,12 @@ pub struct ProjectSession {
     pub owner: Option<crate::SessionClient>,
     #[n(3)]
     pub attached: bool,
+    /// Set for agent threads; `None` is a terminal. Servers without agent
+    /// threads never send it.
+    #[n(4)]
+    #[cbor(default)]
+    #[serde(default)]
+    pub thread: Option<crate::ThreadSummary>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Encode, Decode)]

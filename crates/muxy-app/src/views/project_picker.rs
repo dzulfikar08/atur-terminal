@@ -555,6 +555,10 @@ impl AppModel {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(main) = self.main_server() {
+            self.open_remote_project_picker(main, cx);
+            return;
+        }
         let root = self
             .settings
             .projects
@@ -847,7 +851,13 @@ impl AppModel {
                         model
                             .pending_folders
                             .extend(urls.iter().filter_map(|url| folder_from_url(url)));
-                        if model.can_open_local_folders() {
+                        if model.local_off() && !model.pending_folders.is_empty() {
+                            model.pending_folders.clear();
+                            model.fail(
+                                tr!("Folders on this computer can't be opened as projects: Atur Terminal uses another computer's server. Add the project from there instead.").to_string(),
+                                cx,
+                            );
+                        } else if model.can_open_local_folders() {
                             model.resume_folders(ServerId::local(), cx);
                         }
                     })

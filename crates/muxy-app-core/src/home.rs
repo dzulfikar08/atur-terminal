@@ -19,6 +19,7 @@ impl AppState {
             projects: vec![home],
             workspaces: Vec::new(),
             window,
+            main_server: None,
         })
     }
 
@@ -59,7 +60,7 @@ impl AppState {
         }
         self.refresh_project_statuses();
         if self.project(self.window.current_project).is_none() {
-            self.window.current_project = self.home().id;
+            self.window.current_project = self.main_home().id;
         }
         self.window.selected_tab.retain(|project, tab| {
             self.projects

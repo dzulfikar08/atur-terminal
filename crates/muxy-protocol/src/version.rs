@@ -43,6 +43,10 @@ impl Feature {
     /// `FilesAction::ReadRange` and `FilesAction::WriteChunk`: files up to
     /// `MAX_CHUNKED_FILE_BYTES`, read and written in pieces.
     pub const FILE_CHUNKS: Self = Self(5);
+    /// `RequestBody::Agent`: threads that drive coding agents through their
+    /// protocols, next to terminal sessions. Servers list it once they can
+    /// start at least one agent.
+    pub const AGENT_THREADS: Self = Self(6);
 }
 
 /// Features this build's server supports.

@@ -1,7 +1,7 @@
 use super::{Catalog, Creation, Membership, ServerError, bad, check_revision, unknown};
 use muxy_protocol::{
     CATALOG_PAGE_SIZE, OperationId, ProjectId, ProjectSession, ProjectSessions, SessionId,
-    SessionInfo, SessionStatus,
+    SessionInfo, SessionStatus, ThreadSummary,
 };
 
 impl Catalog {
@@ -55,6 +55,7 @@ impl Catalog {
         &self,
         operation: OperationId,
         info: &SessionInfo,
+        thread: Option<ThreadSummary>,
     ) -> Result<(), ServerError> {
         self.update(|state| {
             if !state.projects.contains_key(&info.project) || state.deleting.contains(&info.project)
@@ -75,6 +76,7 @@ impl Catalog {
                     info: info.clone(),
                     status: SessionStatus::Starting,
                     ended_at: None,
+                    thread,
                 },
             );
             state.creations.insert(
@@ -222,6 +224,7 @@ impl Catalog {
                 status: entry.status,
                 owner: None,
                 attached: false,
+                thread: entry.thread.clone(),
             })
             .collect();
         let next = entries
@@ -236,6 +239,22 @@ impl Catalog {
 }
 
 impl Catalog {
+    /// Every agent thread, apart from those being discarded or whose project
+    /// is being deleted.
+    pub(crate) fn threads(&self) -> Vec<(SessionInfo, ThreadSummary)> {
+        let state = self.lock();
+        state
+            .sessions
+            .values()
+            .filter(|entry| {
+                !state.discarding.contains(&entry.info.id)
+                    && !state.deleting.contains(&entry.info.project)
+                    && state.projects.contains_key(&entry.info.project)
+            })
+            .filter_map(|entry| Some((entry.info.clone(), entry.thread.clone()?)))
+            .collect()
+    }
+
     pub(crate) fn project_name(&self, project: ProjectId) -> Option<String> {
         self.lock()
             .projects
@@ -248,6 +267,38 @@ impl Catalog {
             .sessions
             .get(&session)
             .map(|membership| membership.info.clone())
+    }
+
+    /// Renames an agent thread, for the session lists of every client.
+    pub(crate) fn set_thread_title(
+        &self,
+        session: SessionId,
+        title: &str,
+    ) -> Result<(), ServerError> {
+        self.update(|state| {
+            if let Some(thread) = state
+                .sessions
+                .get_mut(&session)
+                .and_then(|membership| membership.thread.as_mut())
+            {
+                title.clone_into(&mut thread.title);
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn is_thread(&self, session: SessionId) -> bool {
+        self.lock()
+            .sessions
+            .get(&session)
+            .is_some_and(|membership| membership.thread.is_some())
+    }
+
+    pub(crate) fn session_status(&self, session: SessionId) -> Option<SessionStatus> {
+        self.lock()
+            .sessions
+            .get(&session)
+            .map(|membership| membership.status)
     }
 
     /// Marks a session live again: its terminal outlived the previous server.

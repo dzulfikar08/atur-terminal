@@ -125,7 +125,7 @@ impl Fixture {
                     Message::HelloReply {
                         versions: SUPPORTED.to_vec(),
                         server: muxy_protocol::ServerInfo::current(),
-                        features: features(),
+                        features: features(&self.registry),
                     }
                 )
             );
@@ -824,10 +824,14 @@ fn clients_from_before_v2_are_told_to_update_in_their_own_framing() -> TestResul
 }
 
 /// What a server on this platform lists: mirroring a desktop where `wayvnc` could run, or on a Mac.
-fn features() -> Vec<muxy_protocol::Feature> {
+fn features(registry: &Registry) -> Vec<muxy_protocol::Feature> {
     let mut features = muxy_protocol::FEATURES.to_vec();
     if cfg!(any(target_os = "linux", target_os = "macos")) {
         features.push(muxy_protocol::Feature::SCREEN);
+    }
+    // Depends on the agents installed where the test runs.
+    if registry.offers_agent_threads() {
+        features.push(muxy_protocol::Feature::AGENT_THREADS);
     }
     features
 }

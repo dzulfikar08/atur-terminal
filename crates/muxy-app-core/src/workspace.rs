@@ -34,8 +34,17 @@ impl AppState {
 
     /// Whether the active workspace lists `project`. Remote Servers lists each
     /// remote server's Home and nothing else. Every other workspace lists this
-    /// computer's Home, and worktrees follow their parent.
+    /// computer's Home, and worktrees follow their parent. With a main server,
+    /// its Home takes the place of this computer's, which is not listed.
     pub fn is_listed(&self, project: &Project) -> bool {
+        if project.home && self.main_server.is_some() {
+            let main = self.main_server == Some(project.server_id);
+            return if self.window.remote_servers {
+                project.is_remote_home() && !main
+            } else {
+                main
+            };
+        }
         if project.is_remote_home() || self.window.remote_servers {
             return project.is_remote_home() && self.window.remote_servers;
         }

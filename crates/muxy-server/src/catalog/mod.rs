@@ -40,6 +40,9 @@ struct Membership {
     status: SessionStatus,
     #[serde(default)]
     ended_at: Option<u64>,
+    /// Set for agent threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread: Option<muxy_protocol::ThreadSummary>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,6 +190,7 @@ impl State {
                         directory,
                     },
                     ended_at: None,
+                    thread: None,
                     status: if archive.contains(id) {
                         SessionStatus::Ended
                     } else {
@@ -221,10 +225,14 @@ impl Catalog {
         }
     }
 
+    /// Opens the catalog. Sessions of the previous server have ended; those
+    /// whose content was saved (a terminal's screen, a thread's records) stay
+    /// readable, as `saved_thread` reports for threads.
     pub(crate) fn open(
         directory: &Path,
         archive: &Archive,
         legacy: LegacyImport,
+        saved_thread: impl Fn(SessionId) -> bool,
     ) -> io::Result<Self> {
         let path = directory.join("catalog.json");
         let mut state = match fs::read(&path) {
@@ -242,7 +250,13 @@ impl Catalog {
         let now = retention::now();
         for membership in state.sessions.values_mut() {
             membership.ended_at.get_or_insert(now);
-            membership.status = if archive.contains(membership.info.id) {
+            let id = membership.info.id;
+            let saved = if membership.thread.is_some() {
+                saved_thread(id)
+            } else {
+                archive.contains(id)
+            };
+            membership.status = if saved {
                 SessionStatus::Ended
             } else {
                 SessionStatus::Unavailable

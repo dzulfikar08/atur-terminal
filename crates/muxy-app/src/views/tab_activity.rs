@@ -87,8 +87,9 @@ pub(super) fn tab_status(tab: &Tab, model: &AppModel) -> Status {
     let sessions: Vec<_> = tab
         .panes
         .iter()
-        .filter_map(|pane| match pane.content {
-            PaneContent::Terminal { session } => session,
+        .filter_map(|pane| match &pane.content {
+            PaneContent::Terminal { session } => *session,
+            PaneContent::Thread(thread) => thread.session,
             PaneContent::Settings | PaneContent::Webview(_) | PaneContent::Browser(_) => None,
         })
         .collect();
@@ -164,8 +165,9 @@ fn project_scope_status(id: ProjectId, include_children: bool, model: &AppModel)
         .collect();
     let sessions: Vec<_> = panes
         .iter()
-        .filter_map(|pane| match pane.content {
-            PaneContent::Terminal { session } => session,
+        .filter_map(|pane| match &pane.content {
+            PaneContent::Terminal { session } => *session,
+            PaneContent::Thread(thread) => thread.session,
             PaneContent::Settings | PaneContent::Webview(_) | PaneContent::Browser(_) => None,
         })
         .collect();
@@ -643,7 +645,8 @@ fn ring_path(
 
 pub(super) fn provider_icon(provider: AgentProvider, size: Pixels, model: &AppModel) -> AnyElement {
     let name = match provider {
-        AgentProvider::Claude => "claude",
+        // Claude Code runs Z.ai threads.
+        AgentProvider::Claude | AgentProvider::Zai => "claude",
         AgentProvider::Codex => "codex",
         AgentProvider::OpenCode => "opencode",
         AgentProvider::Cursor => "cursor",

@@ -214,6 +214,31 @@ pub(super) const SETTINGS: &[Setting] = &[
         section: tr_key!("Text"),
     },
     Setting {
+        id: "thread-font-size",
+        label: tr_key!("Text size"),
+        description: tr_key!(
+            "Size of the text in agent threads, from 10 to 28 points. Cmd/Ctrl+= and Cmd/Ctrl+- change it in a thread, Cmd/Ctrl+0 resets it."
+        ),
+        category: Category::Threads,
+        section: tr_key!("Reading"),
+    },
+    Setting {
+        id: "thread-line-spacing",
+        label: tr_key!("Line spacing"),
+        description: tr_key!("How far apart the lines of an agent thread are."),
+        category: Category::Threads,
+        section: tr_key!("Reading"),
+    },
+    Setting {
+        id: "thread-max-width",
+        label: tr_key!("Maximum reading width"),
+        description: tr_key!(
+            "The widest the conversation and message box of a thread get, in points, from 400 to 2400. 0 uses the pane's full width."
+        ),
+        category: Category::Threads,
+        section: tr_key!("Reading"),
+    },
+    Setting {
         id: "quick-enabled",
         label: tr_key!("Enable Quick Terminal"),
         description: tr_key!("Show a persistent home-directory shell with a shortcut."),

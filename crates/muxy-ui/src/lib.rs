@@ -31,6 +31,7 @@ pub mod panel;
 pub mod picker;
 pub mod popover;
 pub mod scrollbar;
+pub mod selectable_text;
 pub mod shortcuts;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]

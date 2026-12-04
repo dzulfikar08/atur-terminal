@@ -48,6 +48,7 @@ pub(super) fn run(
         files_workers: WorkerPool::new("connection-files", 1, 16)?,
         files_readers: WorkerPool::new("connection-files-read", 4, 32)?,
         screen_workers: WorkerPool::new("connection-screen", 1, 4)?,
+        agent_workers: WorkerPool::new("connection-agent", 1, 32)?,
         files_watch: Arc::new(Mutex::new(crate::files::watch::Subscriptions::default())),
         search_cache: Arc::new(Mutex::new(SearchCache::default())),
         last_channel: Arc::new(AtomicU32::new(0)),
@@ -173,6 +174,7 @@ struct Requests {
     files_workers: WorkerPool,
     files_readers: WorkerPool,
     screen_workers: WorkerPool,
+    agent_workers: WorkerPool,
     files_watch: Arc<Mutex<crate::files::watch::Subscriptions>>,
     git_watch: Arc<Mutex<Option<crate::git::watch::RepositoryWatch>>>,
     search_cache: Arc<Mutex<SearchCache>>,
@@ -219,6 +221,31 @@ impl Requests {
                                 }
                                 ReplyBody::ScreenOpened(channel)
                             }
+                            Err(error) => ReplyBody::Error(error.to_reply()),
+                        };
+                        output.push_control(Message::Reply { id, body });
+                    })
+                    .map_err(|error| ServerError::new(ErrorCode::BadRequest, error.to_string()))?;
+                Ok(None)
+            }
+            RequestBody::Agent(request) => {
+                let registry = Arc::clone(&self.registry);
+                let output = Arc::clone(outbox);
+                let last_channel = Arc::clone(&self.last_channel);
+                self.agent_workers
+                    .try_spawn(move || {
+                        if output.is_closed() {
+                            return;
+                        }
+                        let body = match super::agent::request(
+                            request,
+                            id,
+                            &registry,
+                            &output,
+                            &last_channel,
+                        ) {
+                            Ok(Some(body)) => body,
+                            Ok(None) => return,
                             Err(error) => ReplyBody::Error(error.to_reply()),
                         };
                         output.push_control(Message::Reply { id, body });
@@ -471,6 +498,12 @@ fn ordered_request(
                 "addresses are answered by the connection",
             ));
         }
+        RequestBody::Agent(_) => {
+            return Err(ServerError::new(
+                ErrorCode::BadRequest,
+                "agent requests are answered by the connection",
+            ));
+        }
         RequestBody::ReadRemoteAccess => {
             outbox.watch_remote_access();
             ReplyBody::RemoteAccess(registry.remote_access_state())
@@ -673,6 +706,7 @@ fn attach(
     if !registry.can_attach(session) {
         return Err(ServerError::unknown_session(session));
     }
+    registry.ensure_terminal(session)?;
     let handle = registry
         .handle(session)
         .ok_or_else(|| ServerError::unknown_session(session))?;

@@ -25,6 +25,7 @@ impl Fixture {
                 shell_integration: false,
                 default_shell: Some(PathBuf::from("/bin/sh")),
                 history_budget_bytes: budget,
+                claude_config_dir: None,
             },
             events,
         );

@@ -156,6 +156,7 @@ pub(crate) fn sidebar(model: &AppModel, window: &Window, cx: &mut Context<AppMod
         AppLayout::TabFocused | AppLayout::AgentsFocused => {
             tab_sidebar::contents(model, window, cx)
         }
+        AppLayout::Threads => super::thread_list::contents(model, cx),
     };
     div()
         .debug_selector(|| "workspace-sidebar".into())
@@ -198,7 +199,7 @@ impl AppModel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.servers.is_empty() {
+        if self.settings.servers.is_empty() || self.local_off() {
             self.open_project_picker(window, cx);
             return;
         }
@@ -424,6 +425,62 @@ fn header(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     theme.fg_muted,
                 )),
         )
+        .when(model.appearance.layout == AppLayout::Threads, |header| {
+            header
+                .child(automations_button(model, cx))
+                .child(new_thread_button(model, cx))
+        })
+        .when(model.appearance.layout != AppLayout::Threads, |header| {
+            header.child(sort_button(model, cx))
+        })
+        .child(layout_selector(model, cx))
+        .into_any_element()
+}
+
+fn automations_button(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let m = model.metrics;
+    let theme = &model.theme;
+    div()
+        .id("sidebar-automations")
+        .debug_selector(|| "sidebar-automations".into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(m.control_medium())
+        .rounded(m.radius_md())
+        .bg(theme.surface)
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.hover))
+        .on_click(cx.listener(|model, _, _, cx| model.show_automations(cx)))
+        .child(IconGlyph::new(Icon::Clock, m.font_body(), theme.fg_muted))
+        .into_any_element()
+}
+
+fn new_thread_button(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let m = model.metrics;
+    let theme = &model.theme;
+    div()
+        .id("sidebar-new-thread")
+        .debug_selector(|| "sidebar-new-thread".into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(m.control_medium())
+        .rounded(m.radius_md())
+        .bg(theme.surface)
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.hover))
+        .on_click(cx.listener(|model, _, window, cx| {
+            model.open_agent_picker(window, cx);
+        }))
+        .child(IconGlyph::new(Icon::Pencil, m.font_body(), theme.fg_muted))
+        .into_any_element()
+}
+
+fn sort_button(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
+    let m = model.metrics;
+    let theme = &model.theme;
+    div()
         .child(
             div()
                 .id("sidebar-project-sort")
@@ -462,7 +519,6 @@ fn header(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                     theme.fg_muted,
                 )),
         )
-        .child(layout_selector(model, cx))
         .into_any_element()
 }
 
@@ -539,6 +595,8 @@ fn layout_selector(model: &AppModel, cx: &mut Context<AppModel>) -> AnyElement {
                         Command::Layout(AppLayout::AgentsFocused),
                     )
                     .checked_if(model.appearance.layout == AppLayout::AgentsFocused),
+                    Item::action(tr!("Threads"), Command::Layout(AppLayout::Threads))
+                        .checked_if(model.appearance.layout == AppLayout::Threads),
                     Item::action(
                         if model.appearance.agents_panel_visible {
                             tr!("Hide agents panel")
@@ -945,7 +1003,9 @@ pub(super) fn add_project_button(model: &AppModel, cx: &mut Context<AppModel>) -
 
 fn project_tile(project: &Project, model: &AppModel, group: SharedString) -> AnyElement {
     let m = model.metrics;
-    let color = if project.home && project.server_id.is_local() {
+    let home = project.home
+        && (project.server_id.is_local() || model.main_server() == Some(project.server_id));
+    let color = if home {
         model.theme.accent.to_rgb()
     } else {
         parse_hex(project.color.as_str()).unwrap_or(gpui::rgb(0x80_80_80))
@@ -971,7 +1031,7 @@ fn project_tile(project: &Project, model: &AppModel, group: SharedString) -> Any
                 .child(icon.clone())
                 .into_any_element()
         }
-    } else if project.home && project.server_id.is_local() {
+    } else if home {
         SymbolGlyph::new("house.fill", m.font_title_large(), foreground.into()).into_any_element()
     } else {
         div()

@@ -536,6 +536,7 @@ fn servers_load_and_saves_keep_other_settings_and_hand_edits() -> Result {
             identity_file: None,
             password_login: false,
             udp: false,
+            main: false,
         }]
     );
     assert_eq!(
@@ -560,6 +561,7 @@ fn servers_load_and_saves_keep_other_settings_and_hand_edits() -> Result {
             identity_file: Some("~/.ssh/build key".into()),
             password_login: true,
             udp: true,
+            main: false,
             ..build.clone()
         },
         &path,
@@ -588,6 +590,43 @@ fn servers_load_and_saves_keep_other_settings_and_hand_edits() -> Result {
     assert!(settings.servers.is_empty());
     assert!(!fs::read_to_string(&path)?.contains("servers"));
     assert!(!Settings::load(&path)?.window.confirm_running_process);
+    Ok(())
+}
+
+#[test]
+fn only_one_server_is_used_instead_of_this_computers() -> Result {
+    let fixture = Fixture::new()?;
+    let path = fixture.write("settings.toml", "")?;
+    let mut settings = Settings::load(&path)?;
+    let first = ServerEntry {
+        main: true,
+        ..ServerEntry::new("box".into(), "dev@box".into())
+    };
+    settings.add_server(first.clone(), &path)?;
+    let second = ServerEntry {
+        main: true,
+        ..ServerEntry::new("vm".into(), "dev@vm".into())
+    };
+    settings.add_server(second.clone(), &path)?;
+    let loaded = Settings::load(&path)?;
+    assert_eq!(
+        loaded.main_server().map(|server| server.id),
+        Some(second.id)
+    );
+    assert!(!loaded.server(first.id).is_some_and(|server| server.main));
+
+    settings.update_server(first.clone(), &path)?;
+    let loaded = Settings::load(&path)?;
+    assert_eq!(loaded.main_server().map(|server| server.id), Some(first.id));
+    assert_eq!(fs::read_to_string(&path)?.matches("main = true").count(), 1);
+
+    let edited =
+        fs::read_to_string(&path)?.replace("ssh = \"dev@vm\"", "ssh = \"dev@vm\"\nmain = true");
+    fs::write(&path, edited)?;
+    assert!(
+        Settings::load(&path).is_err(),
+        "two main servers by hand are refused"
+    );
     Ok(())
 }
 
@@ -624,6 +663,7 @@ fn custom_commands_round_trip_beside_legacy_ssh_and_reject_ambiguous_logins() ->
         ServerEntry {
             password_login: true,
             udp: false,
+            main: false,
             ..custom.clone()
         },
         ServerEntry {
@@ -694,5 +734,29 @@ fn invalid_servers_are_rejected_without_changing_the_file() -> Result {
     assert!(settings.update_server(unknown, &path).is_err());
     assert_eq!(fs::read_to_string(&path)?, before);
     assert!(settings.servers.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_bad_thread_section_falls_back_without_failing_the_load() -> Result {
+    let fixture = Fixture::new()?;
+    let path = fixture.write(
+        "settings.toml",
+        "[thread]\nfont_size = 5\nline_spacing = \"huge\"\nmax_width = 900.0\nextra = 1\n",
+    )?;
+    let settings = Settings::load(&path)?;
+    assert_eq!(settings.thread.font_size, 14.0);
+    assert_eq!(
+        settings.thread.line_spacing,
+        muxy_app_core::settings::LineSpacing::default()
+    );
+    assert_eq!(settings.thread.max_width, 900.0, "valid values are kept");
+
+    // A mistake outside [thread] still fails.
+    let path = fixture.write(
+        "settings.toml",
+        "[thread]\nfont_size = 5\n[window]\nnonsense = 1\n",
+    )?;
+    assert!(Settings::load(&path).is_err());
     Ok(())
 }

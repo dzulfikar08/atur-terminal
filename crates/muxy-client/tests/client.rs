@@ -17,6 +17,8 @@ mod input;
 mod observe;
 #[path = "client/sizing.rs"]
 mod sizing;
+#[path = "client/threads.rs"]
+mod threads;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

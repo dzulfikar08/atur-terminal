@@ -162,6 +162,213 @@ sequenceDiagram
   directory, or on 127.0.0.1 for a `wayvnc` too old for sockets, and never on
   another address. Several viewers share one `wayvnc`.
 
+## Agent threads
+
+A session can drive a coding agent through its own protocol instead of a
+terminal ([agent threads](./agent-threads.md)). It is `Feature::AGENT_THREADS`
+(6), listed by servers that can start at least one agent. All of it is
+`RequestBody::Agent` (request 48) and `ReplyBody::Agent` (reply 42).
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant Server
+    App->>Server: Agent Start (project, folder, agent, access, first prompt)
+    Server-->>App: Started (a session of the project)
+    App->>Server: Agent Open (session, recent records)
+    Server-->>App: Opened (channel, thread info, latest records)
+    loop While open
+        Server-->>App: ThreadRecords on the channel
+        App->>Server: FrameAck (last record's seq)
+    end
+    App->>Server: Agent Prompt / Interrupt / Answer
+    Server-->>App: Accepted
+```
+
+- A thread is a session of its project. `ProjectSession.thread` (field 4)
+  names its agent and title; servers without threads never send it, and a
+  session without it is a terminal. Closing and ending work as for terminals,
+  and thread state shows in AI activity.
+- `ListAgents` answers which agents the server can start now, and why not.
+- `Open` answers the thread's state (agent, title, agent session ID, model,
+  approvals waiting) and up to `recent` of its latest records. Later records
+  arrive as `ThreadRecords` (message 26) on the returned channel, with no gap
+  and no overlap. An app that reconnects passes `after`, the last record it
+  has, and gets the records after it instead; if that record lies in a part
+  the server has merged since, `restart` tells the app to drop its records
+  from that number on and rebuild them from the reply. `Detach` with the channel closes
+  it; the server closes it with `ThreadClosed` (message 27, a reason that is
+  empty for a normal end), such as when its records can't be saved. Older
+  records are paged with `History`, newest last.
+- Records are numbered from 1 in order. Once a turn ends, the server merges
+  each item's text, reasoning and output deltas into one record and keeps only
+  the turn's last diff, so stored history skips the numbers it merged; a
+  `Text` event replaces the text its item's deltas built up. Each record holds
+  a time and one event:
+  the user's prompts, the agent's text and reasoning, tool calls and their
+  output, file changes and diffs, approvals asked and resolved (with the
+  decision, whichever client answered), usage, title, warnings, the end of
+  each turn and the agent's exit.
+- Titles (agent request 19): `SetTitle {session, title}` renames a thread
+  and answers `Accepted`. The title is one line of 1 to 200 bytes
+  (`MAX_THREAD_TITLE`), not only blanks and without control characters
+  (`BadRequest` otherwise). The server saves it in `meta.json` with
+  `title_set_by_user`, renames the session in the catalog for every client's
+  list, and records a `Title` event (event 14, the one agents report) so open
+  channels update. From then on titles the agent reports are dropped, not
+  recorded; setting the title it has records nothing. A server without it
+  answers `SetTitle` as an unknown request.
+- Questions (agent request 18, events 24 and 25): `QuestionRequested` holds an
+  `id`, the tool call and one to 16 questions, each with a header, a text,
+  up to 64 options (label and description), a multi-select flag and whether
+  typed text is welcome. `AnswerQuestion { session, question, answers }`
+  sends one `QuestionAnswer { selected, text }` per question in order, or
+  `None` to decline, and is answered `Accepted`; `QuestionResolved { id,
+  answered }` follows for every client (`answered` is false for a decline, a
+  withdrawal and the end of the turn). `ThreadInfo.pending_questions`
+  (field 12) lists the questions still waiting when a thread is opened. Texts
+  are up to 8 KiB; a wrong number of answers is `BadRequest`. Older builds
+  skip the events as `Unrecognized` and never send the request.
+- Plan mode (event 26): `ThreadSettings.plan` (field 4, off when absent) and
+  `StartThread.plan` (field 13) put a thread in plan mode: the agent proposes a
+  plan and changes nothing. `PlanProposed { item, text }` (the same struct as
+  message text, so `text` is up to 256 KiB of Markdown like any event text)
+  records the plan for every client. Older builds skip the event as
+  `Unrecognized`, read settings without the field as "plan off" and ignore it
+  when sent. `AgentOption.plan` (field 5, false when absent) says whether the
+  agent has a plan mode (Claude Code, Z.ai and Codex; not Antigravity): apps
+  offer the toggle only then, and the server answers `Unsupported` to plan
+  mode for an agent without it. A Codex thread in plan mode can't be handed to
+  a terminal (`BadRequest`: `codex resume` can't start in plan mode); a Claude
+  Code or Z.ai thread is handed over with `--permission-mode plan`.
+- Going back and forking (agent requests 20 and 21, events 29 and 30):
+  `Rewind {session, prompt, restore_files, text}` takes a thread back to just
+  before the user's prompt at record `prompt`; `restore_files` (default false)
+  also restores the folder's files, and `text` (default none, a non-blank
+  prompt of at most `MAX_PROMPT` bytes) is sent from there. It answers
+  `Accepted`; open channels get `Rewound {to, files, saved}` (event 30):
+  records from `to` up to the `Rewound` record stay on disk but are no longer
+  part of the conversation, and clients hide them. `saved` names the Git
+  reference that holds the files as they were before a restore. `Fork
+  {session, at_record}` starts a new thread that continues from the end of
+  the turn that holds `at_record`, with the records up to there, and answers
+  `Started` with the new session; the original is not changed. `Checkpoint
+  {prompt, files, rewind, fork}` (event 29, flags default false) follows each
+  prompt that starts a turn, and again when the turn ends cleanly, and says
+  what the prompt allows: `rewind` (go back to before it), `files` (the
+  folder was saved before it, so `restore_files` works), `fork` (its turn
+  ended and can be forked from). Both requests are refused (`BadRequest`)
+  while the agent works or prompts wait, `Rewind` for a prompt whose
+  checkpoint doesn't allow it, and for a terminal that has the conversation;
+  agents without it answer `Unsupported`. `AgentOption.history` (field 6, a struct
+  `{rewind, fork}` of flags that are false when absent) says which agents have
+  them (Claude Code, Z.ai and Codex). `Checkpoint.prompt` and `Rewound.to` name
+  a record before their own (`validate_records` checks it). Older builds skip
+  both events as `Unrecognized`, so they show the thread without the
+  rewound-over records hidden, and never send the requests; a server before
+  them sends no checkpoints, so apps show no buttons.
+- Context and limits: `Usage` gains `context_tokens` (field 3) and
+  `context_window` (field 4), both 0 when absent, so unknown; with the window
+  known, apps show `context_tokens` over it as the thread's context meter.
+  `Compacted { automatic, tokens_before }` (event 27) says the agent compacted
+  its context; `UsageLimit { reached, used_percent, resets_at }` (event 28:
+  `used_percent` 0 to 100, `resets_at` in Unix seconds, either 0 when unknown)
+  says the agent's account limit is near or reached; the server sends it for
+  warnings and rejections only, not for every rate-limit report. Older builds
+  skip both events as `Unrecognized` and read `Usage` without the new fields.
+- Subagents: `ToolKind` gains `Subagent` (value 7), the tool call that runs a
+  subagent (Claude Code's `Task`, `Agent` in newer CLIs), and `ToolStarted`
+  gains `parent` (field 3, `None` when absent): the item of the subagent call
+  the tool call runs inside. `ToolOutput`, `ToolFinished`, `FilesChanged` and
+  `Image` of such a call name it by their own item, so only `ToolStarted`
+  carries the parent. A subagent's text, reasoning and usage are not events.
+  Older builds show a subagent's calls at the top level (they skip `parent`)
+  and the call itself as an unknown kind. "Worked for" and "You stopped after"
+  are computed by the app from record times; the protocol has nothing for them.
+- Events and turn outcomes are open: a build keeps an event it doesn't know as
+  `Unrecognized` and skips it, so a newer server can add kinds of events.
+  Every event's value is a struct, so events can also gain fields.
+- Switching (agent requests 7 and 8): `OpenInTerminal(thread)` stops the
+  thread's agent and starts a terminal session in the thread's project and
+  folder that continues the agent's session in its own interface (`claude
+  --resume`, `codex resume`, typed into the shell); it answers `Started` with
+  the terminal. `FromTerminal(terminal)` answers `Started` with the thread:
+  the thread the terminal was opened for (the terminal ends if the agent
+  still runs in it), or a new thread that resumes the Claude Code or Codex
+  session running there, which ends the terminal; when that session can't be
+  told apart from another, the request fails and the terminal stays.
+  `ThreadInfo.terminal` (field 6) names the terminal while it has the
+  conversation, and `HandedOff` (event 18, `{terminal}`, `None` when the
+  thread took it back) tells open channels of each switch. The thread refuses
+  prompts and answers while a terminal has it; when that terminal ends, the
+  thread takes the conversation back. Agents whose
+  interface can't resume (Antigravity) are refused with `Unsupported`, and a
+  thread without an agent session yet with `BadRequest`.
+- Links (agent request 9): a thread may name what it works on outside it, such
+  as an issue, as a `ThreadLink`, the array `[label, title, url]` (for
+  example `ATUR-11`, the issue's title and its page). `StartThread.link`
+  (field 8) sets it at the start; `SetLink {session, link}` answers
+  `Accepted` and changes it, or removes it with `None`. `ThreadInfo.link`
+  (field 7) holds it when a thread opens, and `Linked` (event 19, `{link}`,
+  `None` when removed) tells open channels of each change; setting the link
+  a thread has records nothing. Both new fields are optional, so older peers
+  read and write the same arrays as before. A server without links answers
+  `SetLink` as an unknown request.
+- Origins: a thread that an automation of Atur Cloud started carries a
+  `ThreadOrigin`, the array `[label, trigger, url]`: the automation's name
+  (1 to 200 bytes), how it fired (`schedule`, `webhook`, `issue` or
+  `manual`, the last for Run now) and, optionally, an `https://` page for it
+  (up to 2048 bytes). `StartThread.origin` (field 12) sets it at the start
+  and `ThreadInfo.origin` (field 11) returns it when a thread opens. It
+  never changes afterwards, so there is no event and no request. With no
+  origin nothing is written for the field, so older peers read and write the
+  same arrays as before; an origin an older peer sent along is ignored by it.
+- Images (agent request 10, reply 5): an image the agent saw or showed is the
+  record `Image` (event 20, `{item, hash, size, width, height,
+  thumbnail_size}`), never its bytes. `hash` is the lowercase hex SHA-256 of
+  the image as the agent reported it. `Blob {session, hash, thumbnail,
+  offset}` answers `Blob {offset, total, bytes}` with up to 1 MiB of the
+  image, or of its thumbnail (at most 480 pixels a side), both WebP; the
+  client asks again from `offset + bytes` until it has `total`. Only images
+  the session's records refer to can be read; others fail with
+  `SavedContentUnavailable`. A hash that isn't 64 lowercase hex digits is
+  refused with `BadRequest`, in requests and in records. Older builds keep
+  the event as `Unrecognized` and never send `Blob`.
+- Limits: prompts up to 1 MiB and not blank; model names and agent session IDs
+  up to 1024 bytes of letters, digits and `._:/@+[]-`, never starting with
+  `-` (they become the agent's command-line arguments); approval IDs up to
+  1024 bytes; at most 512 records per message or page, and no event text over
+  256 KiB (`truncate_event_text` cuts longer text and says so). The server
+  also packs messages by encoded size. A link's label is 1 to 64 bytes, its
+  title up to 512 and its URL up to 2048, starting with `https://`; others are
+  refused with `BadRequest`, in requests and in what a server sends; an
+  origin follows the same rule with the limits above. A value a server doesn't know (agent,
+  access, decision) is refused with `Unsupported`, never guessed.
+
+## Git
+
+`RequestBody::Git` (request 24) and `ReplyBody::Git` (reply 24) carry every
+repository action; `atur-term git` sends them as JSON. Actions are numbered and
+only ever added to, so an older server answers a newer action as "unsupported"
+and an older app reads a newer reply as unreadable, leaving the request
+correlated and the connection open.
+
+- `UpstreamStat` (action 37, no fields) answers `UpstreamStat` (reply 21):
+  `None`, or `{reference, files, additions, deletions}`, what the checked-out
+  branch's commits add up to against its upstream
+  (`git diff --numstat <reference>...HEAD`, so only what the branch added since
+  it left that branch; binary files count as a file with no lines). `reference`
+  is the branch's own upstream, else the remote's default branch. `None` for a
+  detached or unborn HEAD, with no upstream and no remote default branch, or
+  with histories that share no commit. It is a read, so it runs beside other
+  reads. A new thread's card shows it as **Changes vs <reference>**.
+- `RemoteUrl` (action 38, no fields) answers `RemoteUrl` (reply 22): `None`,
+  or the URL of the `origin` remote exactly as the repository stores it
+  (`git remote get-url origin`). A thread's header builds the host's
+  compare page from it for **Create PR**, so no program such as `gh` runs.
+  It is a read. A server before it answers "unsupported" and the app leaves
+  Create PR out.
+
 ## Versions
 
 Two builds can talk when they share a protocol version, currently V2. Only a

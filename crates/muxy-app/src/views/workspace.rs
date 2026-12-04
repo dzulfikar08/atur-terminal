@@ -73,6 +73,9 @@ actions!(
         NextPrompt,
         SelectCommandOutput,
         NewBrowserTab,
+        NewAgentThread,
+        ImportThreads,
+        ImportAllThreads,
         BrowserFocusAddress,
         BrowserReload,
         BrowserBack,
@@ -164,6 +167,9 @@ fn workspace_bindings(keymap: &impl muxy_core::shortcuts::ShortcutSettings) -> V
     registry.register(ShortcutId::IncreaseFontSize, &IncreaseFontSize);
     registry.register(ShortcutId::DecreaseFontSize, &DecreaseFontSize);
     registry.register(ShortcutId::NewBrowserTab, &NewBrowserTab);
+    registry.register(ShortcutId::NewAgentThread, &NewAgentThread);
+    registry.register(ShortcutId::ImportThreads, &ImportThreads);
+    registry.register(ShortcutId::ImportAllThreads, &ImportAllThreads);
     registry.register(ShortcutId::BrowserFocusAddress, &BrowserFocusAddress);
     registry.register(ShortcutId::BrowserReload, &BrowserReload);
     registry.register(ShortcutId::BrowserBack, &BrowserBack);
@@ -174,6 +180,8 @@ fn workspace_bindings(keymap: &impl muxy_core::shortcuts::ShortcutSettings) -> V
     registry.register(ShortcutId::BrowserCopyUrl, &BrowserCopyUrl);
     registry.register(ShortcutId::BrowserInspect, &BrowserInspect);
     muxy_ui::text_input::register_shortcuts(&mut registry);
+    // After the text input's own keys, so Enter sends in a thread's composer.
+    super::thread::register_shortcuts(&mut registry);
     muxy_ui::picker::register_shortcuts(&mut registry);
     muxy_ui::components::register_shortcuts(&mut registry);
     menu::register_shortcuts(&mut registry);
@@ -269,6 +277,10 @@ impl AppModel {
     }
 
     pub(crate) fn focus_active(&self, window: &mut Window, cx: &App) {
+        if self.focus_active_thread(window, cx) {
+            self.blur_webviews(cx);
+            return;
+        }
         if let Some(view) = self.active_pane().and_then(|id| self.browser_view(id)) {
             let view = view.read(cx);
             if !view.focus.contains_focused(window, cx) {
@@ -340,6 +352,15 @@ fn action_handlers(cx: &mut Context<AppModel>) -> gpui::Div {
         )
         .on_action(cx.listener(|model, _: &NewTab, _, cx| model.new_tab(cx)))
         .on_action(cx.listener(|model, _: &NewBrowserTab, _, cx| model.new_browser_tab(cx)))
+        .on_action(cx.listener(|model, _: &NewAgentThread, window, cx| {
+            model.open_agent_picker(window, cx);
+        }))
+        .on_action(cx.listener(|model, _: &ImportThreads, window, cx| {
+            model.open_import_picker(window, cx);
+        }))
+        .on_action(cx.listener(|model, _: &ImportAllThreads, _, cx| {
+            model.import_everything(cx);
+        }))
         .on_action(cx.listener(|model, _: &BrowserFocusAddress, window, cx| {
             model.browser_action(BrowserAction::FocusAddress, window, cx);
         }))
@@ -414,7 +435,7 @@ fn action_handlers(cx: &mut Context<AppModel>) -> gpui::Div {
             cx.stop_propagation();
         }))
         .on_action(cx.listener(|model, _: &NewHomeTab, _, cx| {
-            model.select_project(model.state.home().id, cx);
+            model.select_project(model.state.main_home().id, cx);
             model.new_tab(cx);
         }))
         .on_action(cx.listener(|model, _: &NewTabInProject, window, cx| {
@@ -576,6 +597,22 @@ fn register_terminal_commands(
         ),
     ] {
         registry.register(command.disabled(no_terminal));
+    }
+    // Only listed while Claude Code or Codex runs in the active terminal.
+    if model.terminal_agent().is_some() {
+        let title = tr_key!("Continue as Agent Thread");
+        registry.register(
+            muxy_ui::command_palette::Command::new(
+                "continue_as_agent_thread",
+                muxy_ui::l10n::translate(title),
+                std::rc::Rc::new(
+                    |model: &mut AppModel, _: &mut Window, cx: &mut Context<AppModel>| {
+                        model.confirm_continue_as_thread(cx);
+                    },
+                ) as super::command_palette::Handler,
+            )
+            .keywords(title),
+        );
     }
 }
 
@@ -833,6 +870,27 @@ pub(crate) fn register_browser_commands(
         )
         .disabled(missing || !model.browser_enabled()),
     );
+    registry.register(
+        super::command_palette::action(
+            model,
+            ShortcutId::NewAgentThread,
+            tr_key!("New Agent Thread"),
+            NewAgentThread,
+        )
+        .disabled(missing),
+    );
+    registry.register(super::command_palette::action(
+        model,
+        ShortcutId::ImportThreads,
+        tr_key!("Import from T3 Code"),
+        ImportThreads,
+    ));
+    registry.register(super::command_palette::action(
+        model,
+        ShortcutId::ImportAllThreads,
+        tr_key!("Import Everything from T3 Code"),
+        ImportAllThreads,
+    ));
 }
 
 impl AppModel {
@@ -894,6 +952,7 @@ impl AppModel {
     fn prepare_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _span = crate::profiler::span(crate::profiler::Metric::WorkspacePrepare);
         self.sync_screen(cx);
+        self.sync_threads(window, cx);
         if self.overlay.is_none()
             && (self.focus_requested
                 || (self.active_pane().is_none()
@@ -954,7 +1013,10 @@ impl Render for AppModel {
         } else {
             tab_strip::tab_strip(self, sidebar_width, window, (actions, actions_width), cx)
         };
-        let content = super::splits::render(self, window, cx).unwrap_or_else(|| empty(self, cx));
+        let content = match self.waiting_for_main_server() {
+            Some(server) => main_server_screen(self, server, cx),
+            None => super::splits::render(self, window, cx).unwrap_or_else(|| empty(self, cx)),
+        };
         let content = self.webview_panel_content(content, window, cx);
         let content = super::agents_panel::right_panel_content(content, self, window, cx);
         let content = self.composer_content(content, window, cx);
@@ -1006,9 +1068,11 @@ impl Render for AppModel {
                             .overflow_hidden()
                             .child(content),
                     )
-                    .when(self.appearance.status_bar_visible, |column| {
-                        column.child(status_bar::status_bar(self, cx))
-                    }),
+                    .when(
+                        self.appearance.status_bar_visible
+                            && self.waiting_for_main_server().is_none(),
+                        |column| column.child(status_bar::status_bar(self, cx)),
+                    ),
             )
             .child(sidebar_divider(self, sidebar_width, window))
             .child(titlebar::navigation(self, sidebar_width, window, cx))
@@ -1052,6 +1116,84 @@ fn sidebar_divider(model: &AppModel, sidebar_width: f32, window: &Window) -> gpu
         .left(px(sidebar_width - 1.0))
         .w(px(1.0))
         .bg(model.theme.border)
+}
+
+/// With a main server set and none of its projects known yet: says it is
+/// connecting, or why it can't be reached and lets the user try again.
+fn main_server_screen(
+    model: &AppModel,
+    server: muxy_app_core::ServerId,
+    cx: &mut Context<AppModel>,
+) -> gpui::AnyElement {
+    let theme = &model.theme;
+    let m = model.metrics;
+    let name = model.server_label(server);
+    let connecting = model.server_connecting(server) || model.server_ready(server);
+    let title = if connecting {
+        tr!("Connecting to %@…", &name)
+    } else {
+        tr!("Can’t reach %@", &name)
+    };
+    let detail = if model.server_name(server).is_none() {
+        tr!("This server was removed from Settings. Quit and open Atur Terminal again to use this computer's server.").to_string()
+    } else {
+        model.server_error(server).map_or_else(
+            || {
+                tr!(
+                    "This computer uses the Atur Terminal server on %@ instead of its own.",
+                    &name
+                )
+                .to_string()
+            },
+            str::to_owned,
+        )
+    };
+    div()
+        .bg(theme.bg)
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(m.spacing7())
+        .child(IconGlyph::new(
+            Icon::AppWindow,
+            m.icon_xxl(),
+            theme.fg_muted,
+        ))
+        .child(
+            div()
+                .text_size(m.font_headline())
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .max_w(m.scaled(420.0))
+                .text_center()
+                .text_size(m.font_body())
+                .text_color(theme.fg_muted)
+                .child(detail),
+        )
+        .when(!connecting, |view| {
+            view.child(
+                div()
+                    .id("main-server-retry")
+                    .px(m.spacing6())
+                    .py(m.spacing3())
+                    .rounded(m.radius_md())
+                    .bg(gpui::rgb(0x0a_7c_ff))
+                    .text_color(gpui::white())
+                    .text_size(m.font_body())
+                    .cursor_pointer()
+                    .hover(|style| style.opacity(0.85))
+                    .on_click(cx.listener(move |model, _, _, cx| {
+                        model.connect_server(server, cx);
+                    }))
+                    .child(tr!("Try Again")),
+            )
+        })
+        .into_any_element()
 }
 
 fn empty(model: &AppModel, cx: &mut Context<AppModel>) -> gpui::AnyElement {

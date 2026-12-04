@@ -200,8 +200,11 @@ fn map_servers(
         if let Some(entry) = entry
             && !listed(target)
         {
+            // Using another computer's server instead of this one's is this
+            // computer's choice, never carried over from an earlier install.
             additions.push(ServerEntry {
                 id: target,
+                main: false,
                 ..entry.clone()
             });
         }

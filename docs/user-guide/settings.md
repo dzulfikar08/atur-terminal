@@ -10,6 +10,7 @@ immediately, and Settings works while the server is offline.
 | General | Closing behavior, the app that opens files, window size, worktree locations |
 | Quick Terminal | Global shortcut, size, transparency |
 | Composer | Dictation, clearing, image submission, font |
+| Agent Threads | How agent threads read: text size, line spacing, maximum reading width (see below) |
 | Appearance | Language, light and dark themes, sidebar, status bar, tips |
 | Keyboard | Every shortcut. See [Keyboard shortcuts](keyboard-shortcuts.md) |
 | Commands | Your own commands, each run in a new tab, with optional shortcuts |
@@ -20,6 +21,20 @@ immediately, and Settings works while the server is offline.
 | Extensions | Installed extensions and the marketplace |
 | AI | Tools and prompts for [Git](../features/git.md) actions |
 | Backup & Restore | Export, restore, and import from 1.x |
+
+## Agent threads
+
+**Agent Threads** sets how the conversation of an [agent thread](../tech/agent-threads.md)
+reads. Each change applies to every open thread at once.
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Text size | 14 | 10–28 points. The replies, prompts, tool titles, code and diffs and the message box scale together. `Cmd+=`, `Cmd+-` and `Cmd+0` change and reset it from inside a thread (Linux: `Ctrl`) |
+| Line spacing | Normal | Compact, Normal or Relaxed |
+| Maximum reading width | 760 | 400–2400 points. The conversation and the message box form one centred column this wide; 0 uses the pane's whole width |
+
+The settings are the `[thread]` table of `settings.toml`: `font_size`,
+`line_spacing` (`compact`, `normal`, `relaxed`) and `max_width`.
 
 ## Files
 
