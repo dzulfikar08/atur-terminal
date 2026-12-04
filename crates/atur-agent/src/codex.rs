@@ -660,15 +660,21 @@ enum FieldKind {
     Choices(Vec<(String, String)>),
 }
 
-/// The fields of a form's `requestedSchema.properties`, by key.
+/// The fields of a form's `requestedSchema.properties`, sorted by key.
+///
+/// Sorted here rather than left to the map: whether `serde_json` keeps the
+/// schema's order depends on its `preserve_order` feature, which other crates
+/// in a build can switch on.
 fn elicitation_fields(params: &Value) -> Vec<Field> {
     let Some(properties) =
         at(params, &["requestedSchema", "properties"]).and_then(Value::as_object)
     else {
         return Vec::new();
     };
+    let mut properties: Vec<_> = properties.iter().collect();
+    properties.sort_unstable_by_key(|(key, _)| *key);
     properties
-        .iter()
+        .into_iter()
         .map(|(key, schema)| {
             let kind = match str_at(schema, &["type"]) {
                 Some("boolean") => FieldKind::Boolean,
