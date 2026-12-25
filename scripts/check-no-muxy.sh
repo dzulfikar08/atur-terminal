@@ -41,7 +41,9 @@ trap 'rm -rf "$WORK"' EXIT
 
 ALLOWED_FILE='(^|/)(LICENSE|NOTICE|THIRD_PARTY)[^/]*$|(^|/)usr/share/doc/[^/]+/copyright$'
 ALLOWED_LINE='Based on Muxy'
-LEGACY='\.muxy/|/muxy/|\.config/muxy|muxy/(worktree|voice|layouts)|MUXY_|MUXY-(STDIO|UDP)|MUXYSAV|muxy://|muxy/1|pending-import\.muxy|com\.muxy|app\.muxy|--muxy-|__muxy|muxy-(beta|dev|pr-number|ext|pane|[0-9a-f]{8})|Muxy (Dev|Beta|2|Light|Runtime|1\.x)|muxy\.(configuration|theme|showStatusBar|tips|general|worktrees|sidebarCollapsedStyle|activeSidebar|localization|appLayout|richInput|quickTerminal|recording|ai|projectPicker|tabs|ext)|muxy\.[a-z]+ =|muxy: |(const|globalThis\.atur =|return|of Object\.values\() ?\(?muxy|`muxy`|`--muxy|\(c\) 2026 Muxy|muxy-cli|Application Support/Muxy|(window|globalThis)\.(atur = )?(window|globalThis)?\.?muxy|[(\[ ]muxy\.[a-z]+[.(]|window\.atur = window\.muxy|^[[:space:]]*(//.*)?muxy[.[:space:]]'
+# "^muxy-$" is the format string of adopt.rs that finds herdr sessions from before the rename;
+# "import.muxysettings" is LEGACY_PENDING next to a neighbour, cut by the 40 characters of context.
+LEGACY='\.muxy/|/muxy/|\.config/muxy|muxy/(worktree|voice|layouts)|MUXY_|MUXY-(STDIO|UDP)|MUXYSAV|muxy://|muxy/1|[a-z-]*import\.muxysettings|pending-import\.muxy|^muxy-$|com\.muxy|app\.muxy|--muxy-|__muxy|muxy-(beta|dev|pr-number|ext|pane|[0-9a-f]{8})|Muxy (Dev|Beta|2|Light|Runtime|1\.x)|muxy\.(configuration|theme|showStatusBar|tips|general|worktrees|sidebarCollapsedStyle|activeSidebar|localization|appLayout|richInput|quickTerminal|recording|ai|projectPicker|tabs|ext)|muxy\.[a-z]+ =|muxy: |(const|globalThis\.atur =|return|of Object\.values\() ?\(?muxy|`muxy`|`--muxy|\(c\) 2026 Muxy|muxy-cli|Application Support/Muxy|(window|globalThis)\.(atur = )?(window|globalThis)?\.?muxy|[(\[ ]muxy\.[a-z]+[.(]|window\.atur = window\.muxy|^[[:space:]]*(//.*)?muxy[.[:space:]]'
 INTERNAL='crates/muxy-|muxy_[a-z0-9_]+|muxy-app/(muxy|gpui)|/muxy-[a-z-]+/src/'
 
 visible=0
