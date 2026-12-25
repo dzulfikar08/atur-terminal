@@ -130,11 +130,11 @@ impl SettingsView {
             {
                 self.results.state.scroll_to_reveal_item(*item);
             }
-            focus.focus(window);
+            focus.focus(window, cx);
         } else if backwards {
-            window.focus_prev();
+            window.focus_prev(cx);
         } else {
-            window.focus_next();
+            window.focus_next(cx);
         }
         cx.notify();
     }

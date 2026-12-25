@@ -311,7 +311,7 @@ pub(super) fn fake_gh(repo: &mut Repo) {
     std::fs::write(&executable, r#"#!/bin/sh
 printf '%s\n' "$@" >> .git/gh-calls
 case "$1 $2" in
-  'repo view') printf '%s\n' '{"url":"https://github.com/example/repository"}'; exit 0;;
+  'repo view') printf '%s\n' '{"url":"https://github.com/example/repository","defaultBranchRef":{"name":"main"}}'; exit 0;;
 esac
 if test -f .git/gh-error; then cat .git/gh-error >&2; exit 1; fi
 if test "$1 $2 $3" = 'pr view --repo'; then
@@ -357,6 +357,7 @@ pub(super) fn pr(repo: &Repo, action: Pr) -> Result<GitReply> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "One repository through every action")]
 fn github_reads_mutations_and_errors_have_structured_results_and_explicit_targets() {
     let mut repo = Repo::new(true);
     fake_gh(&mut repo);
@@ -435,17 +436,54 @@ fn github_reads_mutations_and_errors_have_structured_results_and_explicit_target
         .unwrap();
     }
     pr(&repo, Pr::Close { number: 42 }).unwrap();
-    remote(&repo);
-    pr(
-        &repo,
-        Pr::Create {
-            title: "PR title".into(),
-            body: "body\nsecond line".into(),
-            base_branch: Some("main".into()),
-            draft: true,
-        },
+    let origin = remote(&repo);
+    let create = || Pr::Create {
+        title: "PR title".into(),
+        body: "body\nsecond line".into(),
+        base_branch: Some("main".into()),
+        draft: true,
+    };
+    // From the default branch nothing is pushed: a pull request of `main`
+    // would put the commits on `main` itself.
+    let refused = pr(&repo, create()).unwrap_err();
+    assert!(
+        refused.message().contains("nothing was pushed"),
+        "{refused:?}"
+    );
+    assert!(
+        run(
+            &origin,
+            &["rev-parse", "--verify", "--quiet", "refs/heads/main"]
+        )
+        .is_err()
+    );
+    // A branch that pushes to `main` (a pull request's checkout pushes to
+    // its upstream) is refused just the same.
+    repo.git(GitAction::CreateBranch("sneaky".into())).unwrap();
+    run(&repo.path, &["config", "branch.sneaky.remote", "origin"]).unwrap();
+    run(
+        &repo.path,
+        &["config", "branch.sneaky.merge", "refs/heads/main"],
     )
     .unwrap();
+    run(&repo.path, &["config", "branch.sneaky.atur-pr-number", "7"]).unwrap();
+    assert!(pr(&repo, create()).is_err());
+    assert!(
+        run(
+            &origin,
+            &["rev-parse", "--verify", "--quiet", "refs/heads/main"]
+        )
+        .is_err()
+    );
+    repo.git(GitAction::CreateBranch("feature".into())).unwrap();
+    pr(&repo, create()).unwrap();
+    assert!(
+        run(
+            &origin,
+            &["rev-parse", "--verify", "--quiet", "refs/heads/main"]
+        )
+        .is_err()
+    );
     let calls = std::fs::read_to_string(repo.path.join(".git/gh-calls")).unwrap();
     assert!(calls.contains("--repo\nhttps://github.com/example/repository\n"));
     assert!(calls.contains("--title\nPR title\n--body\nbody\nsecond line\n--draft"));

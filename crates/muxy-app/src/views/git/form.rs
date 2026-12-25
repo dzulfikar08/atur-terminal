@@ -1,6 +1,6 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Corner, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 use muxy_ui::components::ButtonInteraction;
@@ -233,7 +233,7 @@ fn branch_picker(
         field = field.child(
             deferred(
                 anchored()
-                    .anchor(Corner::TopLeft)
+                    .anchor(Anchor::TopLeft)
                     .offset(point(px(0.0), m.control_medium() + m.spacing6()))
                     .snap_to_window_with_margin(px(8.0))
                     .child(

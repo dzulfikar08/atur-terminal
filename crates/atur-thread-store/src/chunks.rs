@@ -122,7 +122,7 @@ impl Chunks {
         index.read_to_end(&mut data)?;
 
         let mut entries: Vec<Entry> = Vec::with_capacity(data.len() / ENTRY);
-        for bytes in data.chunks_exact(ENTRY) {
+        for bytes in data.as_chunks::<ENTRY>().0 {
             let entry = Entry::from_bytes(bytes);
             let after_previous = entries
                 .last()
@@ -244,7 +244,7 @@ impl Chunks {
 /// changing any file; `None` for no chunk or an unreadable one.
 pub(crate) fn last_time(directory: &Path) -> Option<u64> {
     let index = std::fs::read(directory.join("index")).ok()?;
-    let bytes = index.chunks_exact(ENTRY).last()?;
+    let bytes = index.as_chunks::<ENTRY>().0.iter().last()?;
     let entry = Entry::from_bytes(bytes);
     let data = File::open(directory.join("chunks")).ok()?;
     let mut frame = vec![0; entry.length as usize];

@@ -21,12 +21,15 @@ herdr is used as a separate process. Its code is distributed only where it was a
 | --- | --- | --- | --- |
 | `vendor/core-text` | https://github.com/servo/core-foundation-rs (The Servo Project Developers) | MIT OR Apache-2.0 | `vendor/core-text/COPYRIGHT`, `LICENSE-MIT`, `LICENSE-APACHE` |
 | `vendor/libghostty-vt`, `vendor/libghostty-vt-sys` | https://github.com/uzaaft/libghostty-rs (Uzair Aftab, Leah Amelia Chen) | MIT OR Apache-2.0 | `vendor/libghostty-vt/LICENSE`, `vendor/libghostty-vt-sys/LICENSE` |
-| `vendor/xim-ctext` | https://github.com/Riey/xim-rs (Riey) | MIT | `vendor/xim-ctext/LICENSE` |
+| `vendor/xim-ctext` (replaces the `xim-ctext` of Zed's xim-rs, which GPUI uses on Linux) | https://github.com/Riey/xim-rs (Riey) | MIT | `vendor/xim-ctext/LICENSE` |
 
 ## Linked, not vendored
 
-- GPUI, from a fork of the Zed editor's UI framework pinned in `Cargo.toml`
-  (`https://github.com/muxy-app/gpui`). Apache-2.0.
+- GPUI, the Zed editor's UI framework, from its official repository
+  (`https://github.com/zed-industries/gpui`), a main-branch revision after v0.3.0 pinned in
+  `Cargo.toml`. Apache-2.0. It brings Zed's forks of font-kit
+  (`https://github.com/zed-industries/font-kit`, MIT OR Apache-2.0) and, on Linux, xim-rs
+  (`https://github.com/zed-industries/xim-rs`, MIT) as git dependencies.
 - libghostty (the terminal emulation library built by `libghostty-vt-sys`, compiled with Zig). MIT.
 - Every crate resolved in `Cargo.lock`. `deny.toml` restricts them to MIT, Apache-2.0, BSD,
   ISC, Zlib, Unicode-3.0, MPL-2.0 and BlueOak-1.0.0; run `cargo deny check licenses` for the list.

@@ -37,7 +37,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config zsh fish binutils vim-tiny less ffmpeg
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.92.0
+          toolchain: 1.100.1
           components: clippy
       - uses: mlugg/setup-zig@v2
         with:

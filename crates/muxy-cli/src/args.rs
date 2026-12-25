@@ -25,6 +25,8 @@ pub(crate) enum Command {
     Open(PathBuf),
     /// Drives a browser tab in the desktop app on this computer.
     Browser(Box<crate::browser::Invocation>),
+    /// Serves Atur's tools to the agent of a thread, which starts this.
+    Mcp,
     /// Installs the agent skill into agent folders and these folders.
     InstallSkills(Vec<PathBuf>),
 }
@@ -76,6 +78,7 @@ pub(crate) fn parse(arguments: &[OsString]) -> io::Result<(Option<SshTarget>, Co
                     | Command::Open(_)
                     | Command::Browser(_)
                     | Command::Screen(_)
+                    | Command::Mcp
                     | Command::InstallSkills(_),
                     [word, ..],
                 ) => Err(invalid(&format!(
@@ -120,6 +123,8 @@ fn command(arguments: &[OsString]) -> io::Result<Command> {
         [command, rest @ ..] if command == "install-skills" => {
             install_skills(rest).map(Command::InstallSkills)
         }
+        [command] if command == "mcp" => Ok(Command::Mcp),
+        [command, ..] if command == "mcp" => Ok(Command::Usage(help::MCP)),
         [command, rest @ ..] if command == "browser" => crate::browser::parse(rest),
         [command] if command == "help" => Ok(Command::Help),
         [command, topic] if command == "help" => topic

@@ -26,6 +26,16 @@ fn pane(cx: &mut TestAppContext) -> (gpui::Entity<TerminalPane>, &mut gpui::Visu
     (pane, cx.add_empty_window())
 }
 
+/// Updates the pane with the test window. GPUI 0.3's `update_in` wants the window
+/// the entity was made in, and this pane was made outside any window.
+fn in_window<R>(
+    pane: &gpui::Entity<TerminalPane>,
+    cx: &mut gpui::VisualTestContext,
+    update: impl FnOnce(&mut TerminalPane, &mut Window, &mut Context<TerminalPane>) -> R,
+) -> R {
+    cx.update(|window, cx| pane.update(cx, |pane, cx| update(pane, window, cx)))
+}
+
 fn thumb_top(pane: &TerminalPane, cx: &gpui::App) -> Option<f32> {
     pane.scrollbar_thumb(cx.background_executor().now())
         .map(|thumb| f32::from(thumb.top()))
@@ -71,7 +81,7 @@ fn the_scrollbar_shows_while_scrolling_and_hides_again(cx: &mut TestAppContext) 
 #[gpui::test]
 fn dragging_the_thumb_scrolls_history_without_selecting_text(cx: &mut TestAppContext) {
     let (pane, cx) = pane(cx);
-    pane.update_in(cx, |pane, window, cx| {
+    in_window(&pane, cx, |pane, window, cx| {
         press(pane, 40.0, window, cx);
         assert!(!pane.scrollbar_dragging());
         assert!(pane.selecting.take().is_some());
@@ -132,7 +142,7 @@ fn dragging_past_the_loaded_history_asks_for_older_rows(cx: &mut TestAppContext)
         })
         .detach();
     });
-    pane.update_in(cx, |pane, window, cx| {
+    in_window(&pane, cx, |pane, window, cx| {
         let grid = pane.grid.as_mut().unwrap();
         grid.history_total = 100;
         grid.history_cursor = Some(muxy_protocol::HistoryCursor(42));
@@ -157,7 +167,7 @@ fn a_pane_without_history_or_with_a_program_reading_the_wheel_has_no_scrollbar(
     cx: &mut TestAppContext,
 ) {
     let (pane, cx) = pane(cx);
-    pane.update_in(cx, |pane, window, cx| {
+    in_window(&pane, cx, |pane, window, cx| {
         pane.input_modes.mouse_tracking = true;
         pane.scroll_rows(9.0, cx);
         pane.mouse_move(&pointer(40.0, false), cx);

@@ -1,5 +1,9 @@
 //! One thread: its records, its agent, and the clients watching it.
 
+mod children;
+mod hold;
+pub(crate) mod pull_requests;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -13,8 +17,8 @@ use atur_agent::{AgentRun, ApprovalId, QuestionId};
 use atur_thread_store::{Sealed, ThreadLog};
 use muxy_protocol::{
     AgentActivity, AgentDecision, AgentReply, AgentState, Approval, ApprovalResolvedEvent,
-    ChannelId, CheckpointEvent, ErrorCode, FailedOutcome, HandedOffEvent, LinkedEvent,
-    MAX_THREAD_RECORDS, Message, PromptEvent, QuestionAnswer, QuestionRequest,
+    BackgroundEvent, ChannelId, CheckpointEvent, ErrorCode, FailedOutcome, HandedOffEvent,
+    LinkedEvent, MAX_THREAD_RECORDS, Message, PromptEvent, QuestionAnswer, QuestionRequest,
     QuestionResolvedEvent, ReplyBody, RequestId, RewoundEvent, SessionId, SessionStatus, TextEvent,
     ThreadEvent, ThreadInfo, ThreadLink, ThreadOpened, ThreadPage, ThreadRecord, ThreadSettings,
     TurnFinishedEvent, TurnOutcome,
@@ -26,6 +30,7 @@ use crate::ServerError;
 use crate::activity::Activity;
 use crate::catalog::Catalog;
 use crate::connection::Outbox;
+pub(crate) use children::{FromThread, Reported, rank};
 
 /// The most record bytes in a reply; the rest follows on the channel or
 /// stays in history. Frames hold 16 MiB.
@@ -37,8 +42,16 @@ const CATCH_UP_BYTES: usize = 8 * 1024 * 1024;
 const GATHER: Duration = Duration::from_millis(40);
 const GATHER_EVENTS: usize = 256;
 
+/// How long an agent gets to start its own turn after background work of its
+/// ended, before a settings change stops it: it starts one within
+/// milliseconds, to go on with the result.
+const WAKE: Duration = Duration::from_secs(3);
+/// How long going back or handing over waits for the agent and its
+/// background work to end.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
 /// A thread is unloaded once nothing used it for this long.
-const IDLE: Duration = Duration::from_secs(10 * 60);
+const IDLE: Duration = Duration::from_mins(10);
 
 pub(super) struct Context {
     pub(super) activity: Arc<Activity>,
@@ -49,10 +62,11 @@ pub(super) struct Context {
     pub(super) work: Sender<Work>,
     /// The server's threads in use, to see who else works in a folder.
     pub(super) loaded: Weak<super::Loaded>,
+    pub(super) children: Arc<super::children::Children>,
 }
 
 /// An agent event, or the record of one already handled.
-enum Reported {
+enum Arrived {
     Agent(atur_agent::ThreadEvent),
     Stored(ThreadEvent),
 }
@@ -89,6 +103,10 @@ fn handed() -> ServerError {
     ServerError::new(ErrorCode::BadRequest, HANDED)
 }
 
+fn stopping() -> ServerError {
+    ServerError::new(ErrorCode::BadRequest, "The agent is stopping; try again")
+}
+
 pub(crate) struct Thread {
     id: SessionId,
     me: Weak<Thread>,
@@ -104,20 +122,50 @@ impl std::fmt::Debug for Thread {
     }
 }
 
+/// An agent that is being stopped.
+enum Ending {
+    Agent(Arc<AgentRun>),
+    /// One of a server that was killed ([`super::orphan`]).
+    Orphan,
+}
+
 struct Subscriber {
     outbox: Weak<Outbox>,
     channel: ChannelId,
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 struct Inner {
     folder: PathBuf,
     log: ThreadLog,
     meta: Meta,
-    agent: Option<AgentRun>,
+    agent: Option<Arc<AgentRun>>,
+    /// An agent that is being stopped, which nobody may hold the thread's
+    /// lock for. The thread is busy until it ended: prompts wait.
+    ending: Option<Ending>,
     /// Counts agent runs, so a stopped run's late events are ignored.
     generation: u64,
     /// The settings changed during a turn: the agent restarts after it.
+    /// It also waits for background work, which ends with the agent.
     restart: bool,
+    /// The agent took those settings meanwhile, as far as it can.
+    applied: bool,
+    /// A timer looks at the pending restart again.
+    waiting: bool,
+    /// What the agent runs in the background.
+    background: BackgroundEvent,
+    /// When some of it ended last, or a turn after that: the agent takes one
+    /// turn for each result, so another may be about to start ([`WAKE`]).
+    news: Option<Instant>,
+    /// When a turn ended or the background work changed last.
+    quiet: Instant,
+    /// A turn runs. The state may be `Blocked` without one, by a background
+    /// subagent that waits for an approval.
+    turn: bool,
+    /// The running turn answers no prompt of the thread's.
+    unprompted: bool,
+    /// The next turn that starts answers none.
+    unprompted_next: bool,
     /// Prompts the agent took whose turn hasn't started: it isn't idle.
     unstarted: u32,
     /// Prompts waiting for the running turn.
@@ -155,6 +203,17 @@ impl Thread {
             let mut inner = thread.lock();
             let mut records = thread.end_open_turn(&mut inner, true);
             records.extend(thread.drop_lost_queue(&mut inner));
+            let orphan = super::orphan::Orphan::left_in(&inner.folder);
+            if inner.meta.background > 0 {
+                records.extend(thread.withdraw_lost_approvals(&mut inner));
+                inner.background.count = inner.meta.background;
+                if orphan.is_none() {
+                    records.extend(thread.background_stopped(&mut inner, false));
+                }
+            }
+            if let Some(orphan) = orphan {
+                thread.end_orphan(&mut inner, orphan);
+            }
             if !records.is_empty() {
                 thread.save(&inner);
             }
@@ -174,8 +233,17 @@ impl Thread {
                 log,
                 meta,
                 agent: None,
+                ending: None,
                 generation: 0,
                 restart: false,
+                applied: false,
+                waiting: false,
+                background: BackgroundEvent::default(),
+                news: None,
+                quiet: Instant::now(),
+                turn: false,
+                unprompted: false,
+                unprompted_next: false,
                 unstarted: 0,
                 queue: Queue::default(),
                 turns,
@@ -219,20 +287,24 @@ impl Thread {
         if inner.meta.terminal.is_some() {
             return Err(handed());
         }
+        if inner.ending.is_some() {
+            return Err(stopping());
+        }
+        if self.context.agents.stopping() {
+            return Err(ServerError::new(
+                ErrorCode::BadRequest,
+                "the server is stopping",
+            ));
+        }
         let meta = &inner.meta;
-        let mut spec = self.context.agents.spec(
-            meta.provider,
-            PathBuf::from(OsStr::from_bytes(&meta.info.directory.0)),
-            &meta.settings(),
-            meta.agent_session.clone(),
-            meta.home.clone(),
-        )?;
+        let mut spec = self.spec(meta)?;
         // After a rewind, or in a fork: the session goes on only up to the
         // end of a turn, until its first turn started.
         if let Some(cut) = &meta.cut {
             spec.resume_at = Some(cut.token.clone());
             spec.fork = cut.fork;
         }
+        let missing = self.context.agents.add_tools(&mut spec, self.id);
         let (agent, events) = AgentRun::start(&spec).map_err(|error| {
             ServerError::new(
                 ErrorCode::SpawnFailed,
@@ -241,13 +313,29 @@ impl Thread {
         })?;
         inner.generation += 1;
         inner.unstarted = 0;
+        inner.news = None;
+        inner.turn = false;
+        inner.unprompted_next = false;
         let generation = inner.generation;
         let thread = Arc::downgrade(self);
+        // For the next server, should this one be killed. Before the agent
+        // gets a prompt: without one it exits when its input closes.
+        if let Some(process) = agent.with_pid(super::orphan::ProcessId::of).flatten()
+            && let Err(error) = super::orphan::note(&inner.folder, process)
+        {
+            log::error!("thread {:x}: agent not noted: {error}", self.id.get());
+        }
         std::thread::Builder::new()
             .name(format!("thread-{:x}", self.id.get()))
-            .spawn(move || pump(&thread, generation, &events))
+            .spawn(move || {
+                if let Some(thread) = missing.is_some().then(|| thread.upgrade()).flatten() {
+                    let warning = missing.map(atur_agent::ThreadEvent::Warning);
+                    thread.record(warning.into_iter().collect(), generation);
+                }
+                pump(&thread, generation, &events);
+            })
             .map_err(|error| ServerError::new(ErrorCode::SpawnFailed, error.to_string()))?;
-        inner.agent = Some(agent);
+        inner.agent = Some(Arc::new(agent));
         if self.context.catalog.session_status(self.id) != Some(SessionStatus::Live)
             && let Err(error) = self.context.catalog.restore_live(self.id)
         {
@@ -255,6 +343,17 @@ impl Thread {
         }
         self.report(inner, false);
         Ok(())
+    }
+
+    /// How the thread's agent starts with its settings.
+    fn spec(&self, meta: &Meta) -> Result<atur_agent::AgentSpec, ServerError> {
+        self.context.agents.spec(
+            meta.provider,
+            PathBuf::from(OsStr::from_bytes(&meta.info.directory.0)),
+            &meta.settings(),
+            meta.agent_session.clone(),
+            meta.home.clone(),
+        )
     }
 
     #[cfg(test)]
@@ -271,6 +370,17 @@ impl Thread {
         text: &str,
         images: Vec<muxy_protocol::PromptImage>,
         steer: bool,
+    ) -> Result<(), ServerError> {
+        self.prompt_as(text, images, steer, None)
+    }
+
+    /// [`Thread::prompt_with`], from the user or another thread.
+    fn prompt_as(
+        self: &Arc<Self>,
+        text: &str,
+        images: Vec<muxy_protocol::PromptImage>,
+        steer: bool,
+        sender: Option<FromThread>,
     ) -> Result<(), ServerError> {
         check_prompt_images(&images)?;
         let images: Vec<atur_agent::PromptImage> = images
@@ -326,27 +436,53 @@ impl Thread {
         if inner.meta.terminal.is_some() {
             return Err(handed());
         }
+        if let Some(sender) = &sender {
+            Self::check_sender(&inner, sender)?;
+        }
+        let from = sender.map(|sender| sender.from);
+        let held = hold::held(&inner).is_some();
+        if from.is_none() {
+            hold::release_queue(&mut inner);
+        }
+        // What another thread sends waits while the user held the thread.
+        let waits = held && from.is_some();
+        // An agent that is being stopped takes no steer: it waits like any other.
+        let steer = steer && inner.ending.is_none() && !waits;
         let (records, sent) = if steer && busy(&inner) {
-            self.steer_locked(&mut inner, prompt, shown)
+            self.steer_locked(&mut inner, prompt, shown, from.clone())
         } else if steer {
             // No turn to steer: it runs now, past a queue the user stopped,
             // which stays stopped.
-            self.start_prompt(&mut inner, prompt, shown)
-        } else if busy(&inner) || !inner.queue.prompts.is_empty() {
+            self.start_prompt(&mut inner, prompt, shown, from.clone())
+        } else if waits || busy(&inner) || !inner.queue.prompts.is_empty() {
             queue_room(&inner, text, &prompt.images)?;
-            // Sending again resumes a queue the user stopped.
-            inner.queue.paused = false;
+            // Sending again resumes a queue the user stopped; another
+            // thread's message does not.
+            if from.is_none() || inner.queue.prompts.is_empty() {
+                inner.queue.paused = waits;
+            }
             inner.queue.next += 1;
             let id = inner.queue.next;
-            inner.queue.prompts.push(Queued { id, prompt, shown });
+            // What waited for the user goes after what the user says.
+            let place = hold::place(&inner, held && from.is_none());
+            let queued = Queued {
+                id,
+                prompt,
+                shown,
+                from: from.clone(),
+            };
+            inner.queue.prompts.insert(place, queued);
             let mut records: Vec<ThreadRecord> =
                 self.queue_changed(&mut inner).into_iter().collect();
             records.extend(self.run_queue(&mut inner));
             (records, Ok(()))
         } else {
             inner.queue.paused = false;
-            self.start_prompt(&mut inner, prompt, shown)
+            self.start_prompt(&mut inner, prompt, shown, from.clone())
         };
+        if let Some(from) = &from {
+            self.task_begins(&mut inner, from, sent.is_ok());
+        }
         self.publish(&mut inner, &records);
         sent
     }
@@ -427,15 +563,22 @@ impl Thread {
     }
 
     /// The turn that just finished: its end, when the agent named one,
-    /// makes it a place to fork from.
+    /// makes it a place to fork from. A turn of the agent's own belongs to
+    /// the last prompt: the conversation now ends after it, or somewhere
+    /// unnamed.
     fn turn_ended(&self, inner: &mut Inner) -> Vec<ThreadRecord> {
-        let Some(token) = inner.turns.pending_end.take() else {
+        let token = inner.turns.pending_end.take();
+        if inner.unprompted && inner.unstarted > 0 {
+            // The last mark is of a prompt that waited for this turn.
             return Vec::new();
-        };
+        }
         let Some(mark) = inner.turns.marks.last_mut() else {
             return Vec::new();
         };
-        mark.end = Some(token);
+        if mark.end == token {
+            return Vec::new();
+        }
+        mark.end = token;
         let event = checkpoint_of(mark);
         self.save_turns(inner);
         self.append(inner, ThreadEvent::Checkpoint(event))
@@ -462,13 +605,31 @@ impl Thread {
         restore_files: bool,
         text: Option<String>,
     ) -> Result<(), ServerError> {
-        let refuse = |message: &str| ServerError::new(ErrorCode::BadRequest, message);
         // Before this thread's lock is taken: the other threads' locks are
         // taken one at a time, never while holding another's.
         if restore_files {
             self.refuse_while_another_works_in_the_folder()?;
         }
-        let mut inner = self.lock();
+        let inner = self.lock();
+        let mark = self.mark_to_rewind_to(&inner, prompt)?;
+        // What runs in the background ends first: it must not write to the
+        // files meanwhile. Without a copy to restore nothing is stopped.
+        let (mut inner, stopped) = if restore_files && mark.snapshot.is_none() {
+            (inner, None)
+        } else {
+            self.end_background(inner)?
+        };
+        let result = self.rewind_locked(&mut inner, &mark, stopped, restore_files, text);
+        if let Some(clean) = stopped {
+            self.after_background(&mut inner, clean);
+        }
+        result
+    }
+
+    /// The turn of the prompt `prompt`, if the thread can go back to before
+    /// it now.
+    fn mark_to_rewind_to(&self, inner: &Inner, prompt: u64) -> Result<Mark, ServerError> {
+        let refuse = |message: &str| ServerError::new(ErrorCode::BadRequest, message);
         if inner.discarded {
             return Err(ServerError::unknown_session(self.id));
         }
@@ -481,7 +642,7 @@ impl Thread {
                 "This agent can't go back to an earlier message",
             ));
         }
-        if busy(&inner) {
+        if busy(inner) {
             return Err(refuse("The agent is working: stop it first"));
         }
         if !inner.queue.prompts.is_empty() {
@@ -495,14 +656,31 @@ impl Thread {
                 "The conversation before that message isn't known, so it can't be gone back to",
             ));
         }
+        Ok(mark)
+    }
+
+    fn rewind_locked(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        mark: &Mark,
+        stopped: Option<bool>,
+        restore_files: bool,
+        text: Option<String>,
+    ) -> Result<(), ServerError> {
+        if restore_files && stopped == Some(false) {
+            return Err(ServerError::new(
+                ErrorCode::BadRequest,
+                "The agent's background work may still be running and change files, so they were not restored",
+            ));
+        }
         // Files first: nothing else changes when they can't be restored.
         let (saved, not_restored) = if restore_files {
-            self.restore_files_before(&inner, &mark)?
+            self.restore_files_before(inner, mark)?
         } else {
             (None, Vec::new())
         };
         let previous = (inner.meta.agent_session.clone(), inner.meta.cut.clone());
-        match mark.before {
+        match mark.before.clone() {
             Before::Start => {
                 // A session of its own again, from nothing.
                 inner.meta.agent_session = None;
@@ -527,15 +705,15 @@ impl Thread {
             ));
         }
         self.context.index.update(&inner.meta);
-        inner.turns.rewind_to(prompt);
+        inner.turns.rewind_to(mark.prompt);
         inner.turns.gap = false;
-        self.save_turns(&inner);
-        retire_agent(&mut inner);
+        self.save_turns(inner);
+        retire_agent(inner);
         let mut records: Vec<ThreadRecord> = self
             .append(
-                &mut inner,
+                inner,
                 ThreadEvent::Rewound(RewoundEvent {
-                    to: prompt,
+                    to: mark.prompt,
                     files: restore_files,
                     saved,
                     not_restored: not_restored
@@ -546,23 +724,25 @@ impl Thread {
             )
             .into_iter()
             .collect();
+        records.extend(self.background_stopped(inner, stopped.unwrap_or(true)));
         let sent = match text {
             Some(text) => {
                 let (started, sent) = self.start_prompt(
-                    &mut inner,
+                    inner,
                     atur_agent::UserPrompt {
                         text,
                         images: Vec::new(),
                     },
                     Vec::new(),
+                    None,
                 );
                 records.extend(started);
                 sent
             }
             None => Ok(()),
         };
-        self.save(&inner);
-        self.publish(&mut inner, &records);
+        self.save(inner);
+        self.publish(inner, &records);
         sent
     }
 
@@ -606,8 +786,10 @@ impl Thread {
         if inner.meta.terminal.is_some() {
             return Err(handed());
         }
-        if busy(&inner) {
-            return Err(refuse("The agent is working: stop it first"));
+        if changes_files(&inner) {
+            return Err(refuse(
+                "The agent or a subagent of it is working: stop it or wait for it first",
+            ));
         }
         if !crate::git::checkpoint::is_copy_of(self.id, saved) {
             return Err(refuse("Those files were not saved by this thread"));
@@ -654,7 +836,7 @@ impl Thread {
         let mine = canonical(self.directory());
         let working = others.iter().any(|other| {
             let theirs = canonical(other.directory());
-            (theirs.starts_with(&mine) || mine.starts_with(&theirs)) && busy(&other.peek())
+            (theirs.starts_with(&mine) || mine.starts_with(&theirs)) && changes_files(&other.peek())
         });
         if working {
             return Err(ServerError::new(
@@ -699,11 +881,17 @@ impl Thread {
             ));
         };
         let all = read_all(&inner.log).map_err(|error| super::storage(&error))?;
+        // The last end before the next prompt: turns the agent started by
+        // itself belong to the prompt before them, and `token` names the end
+        // of the last.
         let end = all
             .iter()
-            .find(|record| {
-                record.seq > mark.prompt && matches!(record.event, ThreadEvent::TurnFinished(_))
-            })
+            .filter(|record| record.seq > mark.prompt)
+            .take_while(
+                |record| !matches!(&record.event, ThreadEvent::Prompt(prompt) if !prompt.steer),
+            )
+            .filter(|record| matches!(record.event, ThreadEvent::TurnFinished(_)))
+            .last()
             .map(|record| record.seq)
             .ok_or_else(|| refuse("That reply's turn has not finished"))?;
         if at_record > end {
@@ -805,7 +993,10 @@ impl Thread {
         inner: &mut Inner,
         prompt: atur_agent::UserPrompt,
         shown: Vec<muxy_protocol::ImageEvent>,
+        from: Option<muxy_protocol::PromptFrom>,
     ) -> (Vec<ThreadRecord>, Result<(), ServerError>) {
+        let given = children::given(&prompt, from.as_ref());
+        hold::prompted(inner, from.as_ref());
         let mut records = Vec::new();
         // Before the agent sees the prompt: the files as they are now.
         let beginning = self.turn_begins(inner);
@@ -813,9 +1004,10 @@ impl Thread {
             inner,
             ThreadEvent::Prompt(PromptEvent {
                 // The agent gets all of it; the record keeps what apps accept.
-                text: convert::cut_to(prompt.text.clone(), muxy_protocol::MAX_EVENT_TEXT),
+                text: convert::cut_to(prompt.text, muxy_protocol::MAX_EVENT_TEXT),
                 images: shown,
                 steer: false,
+                from,
             }),
         );
         if let Some(record) = prompt_record {
@@ -825,12 +1017,13 @@ impl Thread {
                 records.extend(self.turn_recorded(inner, seq, beginning));
             }
         }
-        let mut sent = self.send_prompt(inner, prompt.clone());
+        let mut sent = self.send_prompt(inner, given.clone());
         if sent.is_err() && !inner.discarded {
             // The agent may have exited before its exit was recorded.
             inner.generation += 1;
             inner.agent = None;
-            sent = self.send_prompt(inner, prompt);
+            records.extend(self.background_stopped(inner, false));
+            sent = self.send_prompt(inner, given);
         }
         if let Err(error) = &sent {
             records.extend(self.failed_turn(inner, error));
@@ -863,17 +1056,22 @@ impl Thread {
         inner: &mut Inner,
         prompt: atur_agent::UserPrompt,
         shown: Vec<muxy_protocol::ImageEvent>,
+        from: Option<muxy_protocol::PromptFrom>,
     ) -> (Vec<ThreadRecord>, Result<(), ServerError>) {
+        let given = children::given(&prompt, from.as_ref());
         // An agent that died before its exit was recorded takes no steer:
         // the prompt starts a new one instead.
         let alive = inner
             .agent
             .as_ref()
-            .is_some_and(|agent| agent.steer(prompt.clone()).is_ok());
+            .is_some_and(|agent| agent.steer(given).is_ok());
         if !alive {
             inner.generation += 1;
             inner.agent = None;
-            return self.start_prompt(inner, prompt, shown);
+            let mut records = self.background_stopped(inner, false);
+            let (started, sent) = self.start_prompt(inner, prompt, shown, from);
+            records.extend(started);
+            return (records, sent);
         }
         let mut records = Vec::new();
         records.extend(self.append(
@@ -882,6 +1080,7 @@ impl Thread {
                 text: convert::cut_to(prompt.text.clone(), muxy_protocol::MAX_EVENT_TEXT),
                 images: shown,
                 steer: true,
+                from,
             }),
         ));
         // An ACP agent stops the turn and runs the steer as a turn of its
@@ -900,12 +1099,13 @@ impl Thread {
             || inner.meta.terminal.is_some()
             || busy(inner)
             || inner.queue.prompts.is_empty()
+            || (inner.queue.prompts[0].from.is_some() && hold::held(inner).is_some())
         {
             return Vec::new();
         }
         let next = inner.queue.prompts.remove(0);
         let mut records: Vec<ThreadRecord> = self.queue_changed(inner).into_iter().collect();
-        let (sent_records, sent) = self.start_prompt(inner, next.prompt, next.shown);
+        let (sent_records, sent) = self.start_prompt(inner, next.prompt, next.shown, next.from);
         records.extend(sent_records);
         if sent.is_err() && !inner.queue.prompts.is_empty() {
             // The rest waits for the user rather than failing in turn.
@@ -1001,12 +1201,21 @@ impl Thread {
                 }
                 let queued = inner.queue.prompts.remove(index);
                 inner.queue.paused = false;
+                hold::release(&mut inner);
+                if inner.ending.is_some() {
+                    // The next to run, once the agent ended.
+                    inner.queue.prompts.insert(0, queued);
+                    let records: Vec<ThreadRecord> =
+                        self.queue_changed(&mut inner).into_iter().collect();
+                    self.publish(&mut inner, &records);
+                    return Ok(());
+                }
                 let mut records: Vec<ThreadRecord> =
                     self.queue_changed(&mut inner).into_iter().collect();
                 let (sent_records, sent) = if busy(&inner) {
-                    self.steer_locked(&mut inner, queued.prompt, queued.shown)
+                    self.steer_locked(&mut inner, queued.prompt, queued.shown, queued.from)
                 } else {
-                    self.start_prompt(&mut inner, queued.prompt, queued.shown)
+                    self.start_prompt(&mut inner, queued.prompt, queued.shown, queued.from)
                 };
                 records.extend(sent_records);
                 (records, sent)
@@ -1038,19 +1247,18 @@ impl Thread {
     }
 
     /// Stops the running turn; the queue waits until the user sends again.
+    /// What the agent runs in the background goes on, and the agent starts a
+    /// turn when it ends. What other threads send waits for the user too.
     pub(crate) fn interrupt(&self) -> Result<(), ServerError> {
         let mut inner = self.lock();
+        hold::hold(&mut inner, muxy_protocol::HeldReason::Stopped);
+        self.save(&inner);
         if !inner.queue.prompts.is_empty() && !inner.queue.paused {
             inner.queue.paused = true;
             let records: Vec<ThreadRecord> = self.queue_changed(&mut inner).into_iter().collect();
             self.publish(&mut inner, &records);
         }
-        if let Some(agent) = &inner.agent {
-            agent.interrupt().map_err(|error| {
-                ServerError::new(ErrorCode::BadRequest, format!("the agent stopped: {error}"))
-            })?;
-        }
-        Ok(())
+        interrupt_agent(&inner)
     }
 
     pub(crate) fn answer(
@@ -1080,7 +1288,10 @@ impl Thread {
                 ServerError::new(ErrorCode::BadRequest, format!("the agent stopped: {error}"))
             })?;
         inner.pending.remove(position);
-        let records: Vec<_> = self
+        if decision == AgentDecision::DenyAndStop {
+            hold::hold(&mut inner, muxy_protocol::HeldReason::Stopped);
+        }
+        let mut records: Vec<_> = self
             .append(
                 &mut inner,
                 ThreadEvent::ApprovalResolved(ApprovalResolvedEvent {
@@ -1090,7 +1301,7 @@ impl Thread {
             )
             .into_iter()
             .collect();
-        self.unblock(&mut inner);
+        records.extend(self.unblock(&mut inner));
         self.publish(&mut inner, &records);
         Ok(())
     }
@@ -1131,7 +1342,7 @@ impl Thread {
                 ServerError::new(ErrorCode::BadRequest, format!("the agent stopped: {error}"))
             })?;
         inner.questions.remove(position);
-        let records: Vec<_> = self
+        let mut records: Vec<_> = self
             .append(
                 &mut inner,
                 ThreadEvent::QuestionResolved(QuestionResolvedEvent {
@@ -1141,20 +1352,150 @@ impl Thread {
             )
             .into_iter()
             .collect();
-        self.unblock(&mut inner);
+        records.extend(self.unblock(&mut inner));
         self.publish(&mut inner, &records);
         Ok(())
     }
 
-    /// The agent works on once nothing waits for the user.
-    fn unblock(&self, inner: &mut Inner) {
-        if inner.pending.is_empty()
-            && inner.questions.is_empty()
-            && inner.state == AgentState::Blocked
-        {
-            inner.state = AgentState::Working;
-            self.report(inner, false);
+    /// The agent works on once nothing waits for the user. When only a
+    /// background subagent asked, no turn runs, and what waited for the
+    /// answer goes on.
+    fn unblock(&self, inner: &mut Inner) -> Vec<ThreadRecord> {
+        if !unblocked(inner) {
+            return Vec::new();
         }
+        self.report(inner, false);
+        if inner.turn {
+            return Vec::new();
+        }
+        self.go_on(inner)
+    }
+
+    /// Between turns: applies settings that waited, then sends the next
+    /// queued prompt.
+    fn go_on(&self, inner: &mut Inner) -> Vec<ThreadRecord> {
+        let mut records = self.apply_settings(inner);
+        if let Some(thread) = self.me.upgrade() {
+            records.extend(thread.run_queue(inner));
+        }
+        records
+    }
+
+    /// Stops the agent for settings that changed, once it neither works nor
+    /// runs anything in the background; the next prompt starts it with them.
+    /// Until then it takes them as it runs, as far as it can.
+    fn apply_settings(&self, inner: &mut Inner) -> Vec<ThreadRecord> {
+        // A background subagent that waits for an approval is no reason to
+        // wait: the running agent takes them.
+        let asks = inner.state == AgentState::Blocked
+            && !inner.turn
+            && inner.unstarted == 0
+            && inner.background.count > 0;
+        if !inner.restart || (busy(inner) && !asks) {
+            return Vec::new();
+        }
+        let wait = inner
+            .news
+            .and_then(|news| WAKE.checked_sub(news.elapsed()))
+            .filter(|wait| !wait.is_zero());
+        if inner.agent.is_none() || (inner.background.count == 0 && wait.is_none()) {
+            retire_agent(inner);
+            return Vec::new();
+        }
+        if inner.background.count == 0
+            && let Some(wait) = wait
+            && !inner.waiting
+        {
+            let (me, generation) = (self.me.clone(), inner.generation);
+            inner.waiting = std::thread::Builder::new()
+                .name(format!("thread-wait-{:x}", self.id.get()))
+                .spawn(move || {
+                    std::thread::sleep(wait);
+                    if let Some(thread) = me.upgrade() {
+                        thread.waited(generation);
+                    }
+                })
+                .is_ok();
+        }
+        if inner.applied {
+            return Vec::new();
+        }
+        inner.applied = true;
+        let all = self.spec(&inner.meta).is_ok_and(|spec| {
+            inner
+                .agent
+                .as_ref()
+                .is_some_and(|agent| agent.configure(&spec).unwrap_or(false))
+        });
+        if all || inner.background.count == 0 {
+            return Vec::new();
+        }
+        self.append(
+            inner,
+            ThreadEvent::Warning(TextEvent {
+                text: "Full access starts once the agent's background work ends; until then it asks before running commands"
+                    .to_owned(),
+            }),
+        )
+        .into_iter()
+        .collect()
+    }
+
+    /// The agent had its time to start a turn of its own ([`WAKE`]).
+    fn waited(&self, generation: u64) {
+        let mut inner = self.lock();
+        inner.waiting = false;
+        if inner.generation != generation || inner.discarded || inner.unloaded {
+            return;
+        }
+        let records = self.go_on(&mut inner);
+        self.publish(&mut inner, &records);
+    }
+
+    /// Keeps what the agent runs in the background now.
+    fn background_changed(&self, inner: &mut Inner, background: BackgroundEvent) {
+        if background.count < inner.background.count {
+            inner.news = Some(Instant::now());
+        }
+        inner.background = background;
+        inner.quiet = Instant::now();
+        if inner.meta.background != inner.background.count {
+            inner.meta.background = inner.background.count;
+            self.save(inner);
+        }
+    }
+
+    /// What ran in the background was the agent's, and its process ended:
+    /// tells the user, as the agent won't. `clean` is whether the agent ended
+    /// the tasks itself; one that was killed or crashed didn't.
+    fn background_stopped(&self, inner: &mut Inner, clean: bool) -> Vec<ThreadRecord> {
+        let count = inner.background.count;
+        if count == 0 {
+            return Vec::new();
+        }
+        self.background_changed(inner, BackgroundEvent::default());
+        inner.news = None;
+        let mut records: Vec<ThreadRecord> = self
+            .append(inner, ThreadEvent::Background(BackgroundEvent::default()))
+            .into_iter()
+            .collect();
+        records.extend(self.append(
+            inner,
+            ThreadEvent::Warning(TextEvent {
+                text: match (count, clean) {
+                    (1, true) => "1 background task ended with the agent".to_owned(),
+                    (_, true) => format!("{count} background tasks ended with the agent"),
+                    (1, false) => {
+                        "The agent ended without stopping its background task, which may still be running"
+                            .to_owned()
+                    }
+                    (_, false) => format!(
+                        "The agent ended without stopping its {count} background tasks, which may still be running"
+                    ),
+                },
+            }),
+        ));
+        records
     }
 
     /// Opens a channel of the thread for a client: the reply holds the
@@ -1196,11 +1537,13 @@ impl Thread {
                 }
             }
         };
+        let mut opened = info(&inner);
+        opened.family = self.family(&inner);
         let reply = Message::Reply {
             id: request,
             body: ReplyBody::Agent(AgentReply::Opened(Box::new(ThreadOpened {
                 channel,
-                info: info(&inner),
+                info: opened,
                 records,
                 more_before,
                 restart,
@@ -1267,14 +1610,27 @@ impl Thread {
     /// more prompts, and tells the clients. Returns the agent, which the
     /// caller stops and waits for off the thread's lock, so the terminal's
     /// agent never writes to the session at the same time.
-    pub(crate) fn hand_off(&self, terminal: SessionId) -> Result<Option<AgentRun>, ServerError> {
-        let mut inner = self.lock();
+    pub(crate) fn hand_off(
+        &self,
+        terminal: SessionId,
+    ) -> Result<Option<Arc<AgentRun>>, ServerError> {
+        let inner = self.lock();
         can_hand_off(&inner, self.id)?;
-        inner.meta.terminal = Some(terminal);
-        if let Err(error) = save_meta(&inner.folder, &inner.meta) {
-            inner.meta.terminal = None;
-            return Err(super::storage(&error));
+        let (mut inner, stopped) = self.end_background(inner)?;
+        let taken = can_hand_off(&inner, self.id).and_then(|_| {
+            inner.meta.terminal = Some(terminal);
+            save_meta(&inner.folder, &inner.meta).map_err(|error| {
+                inner.meta.terminal = None;
+                super::storage(&error)
+            })
+        });
+        if let Err(error) = taken {
+            if let Some(clean) = stopped {
+                self.after_background(&mut inner, clean);
+            }
+            return Err(error);
         }
+        let clean = stopped.unwrap_or(true);
         self.context.index.update(&inner.meta);
         // What happens in the terminal is not in the thread's turns.
         if !inner.turns.marks.is_empty() {
@@ -1285,11 +1641,11 @@ impl Thread {
         inner.unstarted = 0;
         inner.generation += 1;
         let agent = inner.agent.take();
-        inner.pending.clear();
-        inner.questions.clear();
+        let mut records = self.withdraw_waiting(&mut inner);
         inner.state = AgentState::Idle;
         self.report(&inner, false);
-        let mut records = self.end_open_turn(&mut inner, false);
+        records.extend(self.end_open_turn(&mut inner, false));
+        records.extend(self.background_stopped(&mut inner, clean));
         records.extend(self.append(
             &mut inner,
             ThreadEvent::HandedOff(HandedOffEvent {
@@ -1390,7 +1746,8 @@ impl Thread {
 
     /// Changes the model, effort, fast mode or access from the next turn on.
     /// An agent that runs is stopped, at once when idle or else once its
-    /// turn ends; the next prompt starts it again, continuing its session.
+    /// turn and its background work end; the next prompt starts it again,
+    /// continuing its session.
     pub(crate) fn configure(&self, settings: ThreadSettings) -> Result<(), ServerError> {
         let mut inner = self.lock();
         if inner.discarded {
@@ -1412,17 +1769,30 @@ impl Thread {
             return Err(super::storage(&error));
         }
         self.context.index.update(&inner.meta);
-        if busy(&inner) {
-            inner.restart = true;
-        } else {
-            retire_agent(&mut inner);
+        inner.restart = true;
+        inner.applied = false;
+        // Less access doesn't wait for the end of a turn.
+        if (settings.plan && !previous.plan)
+            || access_rank(settings.access) < access_rank(previous.access)
+        {
+            self.restrict_agent(&inner);
         }
-        let records: Vec<_> = self
+        let mut records: Vec<_> = self
             .append(&mut inner, ThreadEvent::Configured(settings))
             .into_iter()
             .collect();
+        records.extend(self.apply_settings(&mut inner));
         self.publish(&mut inner, &records);
         Ok(())
+    }
+
+    /// Tells the running agent of an access lowered during its turn.
+    fn restrict_agent(&self, inner: &Inner) {
+        if let (Some(agent), Ok(spec)) = (&inner.agent, self.spec(&inner.meta))
+            && let Err(error) = agent.restrict(&spec)
+        {
+            log::debug!("thread {:x}: access not lowered: {error}", self.id.get());
+        }
     }
 
     /// The thread's folder.
@@ -1440,24 +1810,119 @@ impl Thread {
         self.peek().agent.is_some()
     }
 
-    /// Stops the agent; the next prompt starts it again.
-    pub(super) fn stop_agent(&self) {
+    /// Asks the agent to stop, and takes nothing more from it. Whoever calls
+    /// it waits for the agent, off the thread's lock, and then calls
+    /// [`Thread::agent_stopped`]: until then the thread takes no prompt.
+    #[must_use]
+    pub(super) fn stop_agent(&self) -> Option<Arc<AgentRun>> {
+        begin_stop(&mut self.lock())
+    }
+
+    /// Records that the agent was stopped, and goes on with what waited for
+    /// that; `clean` is whether it ended its background work.
+    pub(super) fn agent_stopped(&self, clean: bool) {
         let mut inner = self.lock();
-        inner.restart = false;
-        inner.unstarted = 0;
-        inner.generation += 1;
-        if let Some(agent) = inner.agent.take() {
-            agent.stop();
+        inner.ending = None;
+        if !inner.discarded {
+            super::orphan::forget_ended(&inner.folder);
         }
-        inner.pending.clear();
-        inner.questions.clear();
+        // With an agent again, someone else who waited went on already.
+        if !inner.discarded && !inner.unloaded && inner.agent.is_none() {
+            self.after_stop(&mut inner, clean);
+        }
+    }
+
+    fn after_stop(&self, inner: &mut Inner, clean: bool) {
+        inner.turn = false;
+        let mut records = self.withdraw_waiting(inner);
         inner.state = AgentState::Idle;
-        self.report(&inner, false);
-        let records = self.end_open_turn(&mut inner, false);
+        self.report(inner, false);
+        records.extend(self.end_open_turn(inner, false));
+        records.extend(self.background_stopped(inner, clean));
         if !records.is_empty() {
-            self.save(&inner);
+            self.save(inner);
         }
-        self.publish(&mut inner, &records);
+        if !self.context.agents.stopping() {
+            records.extend(self.go_on(inner));
+        }
+        self.publish(inner, &records);
+    }
+
+    /// Ends an agent that runs something in the background, with that work,
+    /// and waits for it without the thread's lock; the thread takes no prompt
+    /// meanwhile. `None` when there is nothing to end, else whether the agent
+    /// ended its work itself. The caller goes on without an agent, and calls
+    /// [`Thread::after_background`] last.
+    #[allow(clippy::type_complexity, reason = "the lock, and what was stopped")]
+    fn end_background<'a>(
+        &'a self,
+        mut inner: MutexGuard<'a, Inner>,
+    ) -> Result<(MutexGuard<'a, Inner>, Option<bool>), ServerError> {
+        if inner.background.count == 0 || inner.agent.is_none() {
+            return Ok((inner, None));
+        }
+        let Some(agent) = begin_stop(&mut inner) else {
+            return Ok((inner, None));
+        };
+        drop(inner);
+        let ended = agent.stop_and_wait(STOP_WAIT);
+        let clean = ended && agent.stopped_cleanly();
+        let mut inner = self.lock();
+        inner.ending = None;
+        if inner.discarded {
+            return Err(ServerError::unknown_session(self.id));
+        }
+        // The thread was cancelled, or the server stops, meanwhile: whoever
+        // did it went on already.
+        if inner.agent.is_some() || self.context.agents.stopping() {
+            return Err(stopping());
+        }
+        if !ended {
+            self.after_background(&mut inner, false);
+            return Err(ServerError::new(
+                ErrorCode::BadRequest,
+                "The agent and its background work did not stop",
+            ));
+        }
+        Ok((inner, Some(clean)))
+    }
+
+    /// After [`Thread::end_background`]: records what its caller didn't, when
+    /// it failed, and sends a prompt that came meanwhile.
+    fn after_background(&self, inner: &mut Inner, clean: bool) {
+        if inner.background.count > 0 {
+            self.after_stop(inner, clean);
+            return;
+        }
+        let records = self.go_on(inner);
+        self.publish(inner, &records);
+    }
+
+    /// Whether nothing of an earlier agent is still being stopped.
+    pub(super) fn is_ready(&self) -> bool {
+        self.peek().ending.is_none()
+    }
+
+    /// Ends the agent a killed server left running; prompts wait for that.
+    fn end_orphan(&self, inner: &mut Inner, orphan: super::orphan::Orphan) {
+        log::warn!(
+            "thread {:x}: its agent outlived the server that started it; stopping it",
+            self.id.get()
+        );
+        inner.ending = Some(Ending::Orphan);
+        let me = self.me.clone();
+        let waits = std::thread::Builder::new()
+            .name(format!("thread-orphan-{:x}", self.id.get()))
+            .spawn(move || {
+                let clean = orphan.end();
+                if let Some(thread) = me.upgrade() {
+                    thread.agent_stopped(clean);
+                }
+            });
+        if let Err(error) = waits {
+            log::error!("thread {:x}: {error}", self.id.get());
+            inner.ending = None;
+        }
     }
 
     /// Ends a turn the agent can no longer finish, after the server stopped
@@ -1521,6 +1986,31 @@ impl Thread {
         records
     }
 
+    /// Withdraws the approvals a background subagent waited for when the
+    /// server stopped: they may be older than the end of the last turn.
+    fn withdraw_lost_approvals(&self, inner: &mut Inner) -> Vec<ThreadRecord> {
+        let Ok(page) = inner.log.before(u64::MAX, MAX_THREAD_RECORDS) else {
+            return Vec::new();
+        };
+        let mut waiting: Vec<String> = Vec::new();
+        for record in &page.records {
+            match &record.event {
+                ThreadEvent::ApprovalRequested(approval) => waiting.push(approval.id.clone()),
+                ThreadEvent::ApprovalResolved(resolved) => waiting.retain(|id| *id != resolved.id),
+                _ => {}
+            }
+        }
+        waiting
+            .into_iter()
+            .filter_map(|id| {
+                self.append(
+                    inner,
+                    ThreadEvent::ApprovalResolved(ApprovalResolvedEvent { id, decision: None }),
+                )
+            })
+            .collect()
+    }
+
     /// Withdraws the approvals and questions still waiting, when the turn or
     /// the agent ended.
     fn withdraw_waiting(&self, inner: &mut Inner) -> Vec<ThreadRecord> {
@@ -1566,7 +2056,7 @@ impl Thread {
                             answered: false,
                         }),
                     ));
-                    self.unblock(inner);
+                    records.extend(self.unblock(inner));
                 }
                 Ok(records)
             }
@@ -1605,15 +2095,16 @@ impl Thread {
         let before = inner.state;
         for event in events {
             let event = match event {
-                Reported::Stored(event) => {
+                Arrived::Stored(event) => {
                     records.extend(self.append(&mut inner, event));
                     continue;
                 }
-                Reported::Agent(event) => event,
+                Arrived::Agent(event) => event,
             };
             match &event {
                 atur_agent::ThreadEvent::ApprovalResolved(id) => {
                     records.extend(self.approval_withdrawn(&mut inner, &id.0));
+                    unblocked(&mut inner);
                     continue;
                 }
                 // Becomes the turn's end when the turn finishes.
@@ -1621,6 +2112,10 @@ impl Thread {
                     if muxy_protocol::is_agent_argument(token) {
                         inner.turns.pending_end = Some(token.clone());
                     }
+                    continue;
+                }
+                atur_agent::ThreadEvent::Unprompted => {
+                    inner.unprompted_next = true;
                     continue;
                 }
                 _ => {}
@@ -1650,18 +2145,12 @@ impl Thread {
                 }
                 // A title the user chose stays.
                 ThreadEvent::Title(_) if inner.meta.title_set_by_user => continue,
-                ThreadEvent::Title(title) => {
-                    inner.meta.title.clone_from(&title.text);
-                    self.save(&inner);
-                    if let Err(error) = self.context.catalog.set_thread_title(self.id, &title.text)
-                    {
-                        log::error!("thread {:x} title: {error}", self.id.get());
+                ThreadEvent::Title(title) => self.agent_titled(&mut inner, &title.text),
+                ThreadEvent::Background(background) => {
+                    if *background == inner.background {
+                        continue;
                     }
-                }
-                ThreadEvent::TurnStarted(_) => {
-                    inner.state = AgentState::Working;
-                    inner.unstarted = inner.unstarted.saturating_sub(1);
-                    self.cut_applied(&mut inner);
+                    self.background_changed(&mut inner, background.clone());
                 }
                 ThreadEvent::ApprovalRequested(approval) => {
                     if inner.pending.len() < MAX_THREAD_RECORDS {
@@ -1669,17 +2158,23 @@ impl Thread {
                     }
                     inner.state = AgentState::Blocked;
                 }
-                ThreadEvent::TurnFinished(_) | ThreadEvent::Exited(_) => {
+                ThreadEvent::TurnStarted(_) => self.turn_starts(&mut inner),
+                ThreadEvent::TurnFinished(_) => {
+                    records.extend(self.turn_finishes(&mut inner));
+                    completed = true;
+                }
+                ThreadEvent::Exited(_) => {
+                    inner.turn = false;
                     records.extend(self.withdraw_waiting(&mut inner));
-                    if matches!(event, ThreadEvent::TurnFinished(_)) {
-                        inner.state = AgentState::Done;
-                        completed = true;
-                    } else {
-                        inner.state = AgentState::Idle;
-                        // The next prompt starts the agent again.
-                        inner.agent = None;
-                        inner.unstarted = 0;
-                    }
+                    let clean = inner
+                        .agent
+                        .as_ref()
+                        .is_some_and(|agent| agent.stopped_cleanly());
+                    records.extend(self.background_stopped(&mut inner, clean));
+                    inner.state = AgentState::Idle;
+                    // The next prompt starts the agent again.
+                    inner.agent = None;
+                    inner.unstarted = 0;
                 }
                 _ => {}
             }
@@ -1688,18 +2183,51 @@ impl Thread {
         if completed || inner.state != before {
             self.report(&inner, completed);
         }
-        if inner.restart && !busy(&inner) {
-            // Settings changed during the turn.
-            retire_agent(&mut inner);
-        }
-        if let Some(thread) = self.me.upgrade() {
-            records.extend(thread.run_queue(&mut inner));
-        }
+        records.extend(self.go_on(&mut inner));
         if inner.state != before && inner.state != AgentState::Working {
             // Keeps the turn's time across a restart.
             self.save(&inner);
         }
         self.publish(&mut inner, &records);
+    }
+
+    fn agent_titled(&self, inner: &mut Inner, title: &str) {
+        title.clone_into(&mut inner.meta.title);
+        self.save(inner);
+        if let Err(error) = self.context.catalog.set_thread_title(self.id, title) {
+            log::error!("thread {:x} title: {error}", self.id.get());
+        }
+    }
+
+    fn turn_starts(&self, inner: &mut Inner) {
+        inner.state = AgentState::Working;
+        inner.turn = true;
+        inner.unprompted = std::mem::take(&mut inner.unprompted_next);
+        if inner.unprompted {
+            children::goes_on(inner);
+        } else {
+            inner.unstarted = inner.unstarted.saturating_sub(1);
+        }
+        self.cut_applied(inner);
+    }
+
+    fn turn_finishes(&self, inner: &mut Inner) -> Vec<ThreadRecord> {
+        inner.turn = false;
+        inner.quiet = Instant::now();
+        // The adapter withdrew the turn's own; what is left is asked by a
+        // background subagent.
+        let withdrawn = if inner.background.count == 0 {
+            self.withdraw_waiting(inner)
+        } else {
+            Vec::new()
+        };
+        inner.state = if inner.pending.is_empty() {
+            AgentState::Done
+        } else {
+            AgentState::Blocked
+        };
+        inner.news = inner.news.map(|_| Instant::now());
+        withdrawn
     }
 
     /// The agent's session carries a rewind's or fork's cut from the first
@@ -1742,7 +2270,7 @@ impl Thread {
     /// is taken: encoding one takes a while.
     /// Events of a stopped run or a thread that stopped recording are
     /// dropped later anyway; their images are not stored.
-    fn store_images(&self, events: Vec<atur_agent::ThreadEvent>, generation: u64) -> Vec<Reported> {
+    fn store_images(&self, events: Vec<atur_agent::ThreadEvent>, generation: u64) -> Vec<Arrived> {
         let mut folder: Option<Option<PathBuf>> = None;
         events
             .into_iter()
@@ -1754,11 +2282,11 @@ impl Thread {
                             .then(|| inner.folder.clone())
                     });
                     let folder = folder.as_ref()?;
-                    Some(Reported::Stored(
+                    Some(Arrived::Stored(
                         self.context.images.event(folder, item, image),
                     ))
                 }
-                event => Some(Reported::Agent(event)),
+                event => Some(Arrived::Agent(event)),
             })
             .collect()
     }
@@ -1780,6 +2308,7 @@ impl Thread {
         }
         self.seal_if_due(inner);
         fan_out(inner, records);
+        self.follow_task(inner);
     }
 
     /// Starts a seal that is due, such as one to retry after it failed.
@@ -1838,6 +2367,7 @@ impl Thread {
         // Every record was synced when it was published; one that failed
         // keeps the thread until a later sync succeeds.
         let idle = inner.agent.is_none()
+            && inner.ending.is_none()
             && inner.subscribers.is_empty()
             && !inner.log.is_sealing()
             && inner.log.is_synced()
@@ -1856,6 +2386,9 @@ impl Thread {
 
     fn agent_ended(&self, generation: u64) {
         let mut inner = self.lock();
+        if !inner.discarded {
+            super::orphan::forget_ended(&inner.folder);
+        }
         if inner.generation == generation {
             inner.agent = None;
             inner.unstarted = 0;
@@ -1966,6 +2499,7 @@ fn continues_in_a_fork(event: &ThreadEvent) -> bool {
             | ThreadEvent::Queue(_)
             | ThreadEvent::Configured(_)
             | ThreadEvent::Commands(_)
+            | ThreadEvent::Background(_)
             | ThreadEvent::ApprovalRequested(_)
             | ThreadEvent::ApprovalResolved(_)
             | ThreadEvent::QuestionRequested(_)
@@ -1975,6 +2509,7 @@ fn continues_in_a_fork(event: &ThreadEvent) -> bool {
             | ThreadEvent::Warning(_)
             | ThreadEvent::Checkpoint(_)
             | ThreadEvent::Rewound(_)
+            | ThreadEvent::Delegated(_)
             | ThreadEvent::Unrecognized(_)
     )
 }
@@ -2026,9 +2561,75 @@ fn checkpoint_of(mark: &Mark) -> CheckpointEvent {
     }
 }
 
-/// A turn runs or a prompt waits for one, so the agent must not stop yet.
+/// A turn runs or a prompt waits for one, so the agent must not stop yet; or
+/// it is being stopped, so nothing can begin.
 fn busy(inner: &Inner) -> bool {
-    inner.unstarted > 0 || matches!(inner.state, AgentState::Working | AgentState::Blocked)
+    inner.ending.is_some()
+        || inner.unstarted > 0
+        || matches!(inner.state, AgentState::Working | AgentState::Blocked)
+}
+
+/// Ends the wait for the user when nothing waits any more; whether it did.
+fn unblocked(inner: &mut Inner) -> bool {
+    let ends = inner.pending.is_empty()
+        && inner.questions.is_empty()
+        && inner.state == AgentState::Blocked;
+    if ends {
+        inner.state = if inner.turn {
+            AgentState::Working
+        } else {
+            AgentState::Done
+        };
+    }
+    ends
+}
+
+/// Whether the thread's agent may change files now: in a turn, or through a
+/// subagent in the background.
+fn changes_files(inner: &Inner) -> bool {
+    busy(inner)
+        || inner
+            .background
+            .tasks
+            .iter()
+            .any(|task| task.kind == muxy_protocol::ToolKind::Subagent)
+}
+
+/// How much an access allows, to tell a lower one.
+fn access_rank(access: muxy_protocol::AgentAccess) -> u8 {
+    match access {
+        muxy_protocol::AgentAccess::Ask => 0,
+        muxy_protocol::AgentAccess::AcceptEdits => 1,
+        _ => 2,
+    }
+}
+
+/// Takes the agent from the thread and asks it to stop; the thread is busy
+/// until [`Inner::ending`] is cleared. One that is being stopped already is
+/// given again.
+fn begin_stop(inner: &mut Inner) -> Option<Arc<AgentRun>> {
+    if let Some(ending) = &inner.ending {
+        return match ending {
+            Ending::Agent(agent) => Some(Arc::clone(agent)),
+            Ending::Orphan => None,
+        };
+    }
+    inner.restart = false;
+    inner.unstarted = 0;
+    inner.generation += 1;
+    let agent = inner.agent.take()?;
+    agent.stop();
+    inner.ending = Some(Ending::Agent(Arc::clone(&agent)));
+    Some(agent)
+}
+
+/// Stops the running turn, if one runs.
+fn interrupt_agent(inner: &Inner) -> Result<(), ServerError> {
+    inner.agent.as_ref().map_or(Ok(()), |agent| {
+        agent.interrupt().map_err(|error| {
+            ServerError::new(ErrorCode::BadRequest, format!("the agent stopped: {error}"))
+        })
+    })
 }
 
 /// Stops a thread's agent, ignoring its late events; the next prompt starts
@@ -2057,6 +2658,9 @@ fn info(inner: &Inner) -> ThreadInfo {
         settings: Some(inner.meta.settings()),
         queue: queue_event(inner),
         commands: inner.commands.clone(),
+        background: inner.background.clone(),
+        family: None,
+        held: inner.meta.hold.shown,
     }
 }
 
@@ -2157,12 +2761,17 @@ struct Queued {
     prompt: atur_agent::UserPrompt,
     /// Its images as recorded.
     shown: Vec<muxy_protocol::ImageEvent>,
+    /// The thread it comes from, if not the user.
+    from: Option<muxy_protocol::PromptFrom>,
 }
 
 fn can_hand_off(inner: &Inner, id: SessionId) -> Result<Handing, ServerError> {
     let meta = &inner.meta;
     if inner.discarded {
         return Err(ServerError::unknown_session(id));
+    }
+    if inner.ending.is_some() {
+        return Err(stopping());
     }
     if meta.terminal.is_some() {
         return Err(ServerError::new(
@@ -2468,6 +3077,7 @@ mod tests {
                 text: "old".into(),
                 images: Vec::new(),
                 steer: false,
+                from: None,
             }),
         )
         .unwrap();
@@ -2484,6 +3094,7 @@ mod tests {
                 text: "new".into(),
                 images: Vec::new(),
                 steer: false,
+                from: None,
             }),
         )
         .unwrap();
@@ -2499,6 +3110,7 @@ mod tests {
                 text: "new".into(),
                 images: Vec::new(),
                 steer: false,
+                from: None,
             }))
         );
         let _ = ThreadLog::remove(&folder);

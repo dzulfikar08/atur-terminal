@@ -49,7 +49,7 @@ atur-screen-host = ["atur-screen"]
 [workspace.package]
 version = "2.0.0-beta-0"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/dzulfikar08/atur-terminal"
 authors = ["Saeed Vaziry"]
@@ -57,6 +57,10 @@ publish = false
 
 [workspace.dependencies]
 serde_json = "1.0"
+# Zed's official GPUI repository, main at #803 (2026-12-18): v0.3.0 plus its scene,
+# replay and allocation fixes, before the test API rewrite of 20-23 December.
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "c8590412634e3e70075a00bd06b5d9e1694749ea", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "c8590412634e3e70075a00bd06b5d9e1694749ea", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -79,6 +83,8 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
+# New in Rust 1.100's clippy; the tests' `assert!(x.is_empty())` reads fine as is.
+assert_is_empty = "allow"
 
 [profile.release]
 lto = "thin"
@@ -92,5 +98,7 @@ inherits = "release"
 libghostty-vt = { path = "vendor/libghostty-vt" }
 libghostty-vt-sys = { path = "vendor/libghostty-vt-sys" }
 core-text = { path = "vendor/core-text" }
+
+# GPUI reaches the XIM text decoder through Zed's xim-rs fork, at the revision GPUI pins.
+[patch."https://github.com/zed-industries/xim-rs.git"]
 xim-ctext = { path = "vendor/xim-ctext" }
-gpui = { git = "https://github.com/muxy-app/gpui", rev = "0f0fecb8f3b125df633598973d78cd81a7880e87" }

@@ -268,7 +268,14 @@ fn typography(
             .map(|family| muxy_ui::font::family(family).into())
             .collect(),
     ));
-    base_font.features = FontFeatures(Arc::new(terminal.font.features.clone()));
+    // GPUI 0.3 takes parsed tags; a malformed tag from settings is left out.
+    base_font.features = FontFeatures::new(
+        terminal
+            .font
+            .features
+            .iter()
+            .filter_map(|(tag, value)| Some((tag.parse().ok()?, *value))),
+    );
     let sample = window.text_system().shape_line(
         "M".into(),
         font_size,
@@ -733,12 +740,14 @@ fn align_to_cells(
         }
     }
     for run in &mut runs {
-        for glyph in &mut run.glyphs {
+        let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+        for glyph in &mut glyphs {
             if let Some(column) = columns.get(glyph.index) {
                 glyph.position.x =
                     cell_width * f32::from(*column) + glyph.position.x - anchors[column];
             }
         }
+        run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
     }
     **line = Arc::new(WrappedLineLayout {
         unwrapped_layout: Arc::new(LineLayout {

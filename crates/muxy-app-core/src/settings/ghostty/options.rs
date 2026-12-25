@@ -204,9 +204,7 @@ impl TerminalOptions {
             ),
             (
                 "cursor-style-blink",
-                self.cursor_blink
-                    .map(|value| value.to_string())
-                    .unwrap_or_default(),
+                self.cursor_blink.map_or_default(|value| value.to_string()),
             ),
             ("selection-foreground", color(self.selection_foreground)),
             ("selection-background", color(self.selection_background)),
@@ -221,8 +219,7 @@ impl TerminalOptions {
             (
                 "background-opacity",
                 self.background_opacity
-                    .map(|value| value.to_string())
-                    .unwrap_or_default(),
+                    .map_or_default(|value| value.to_string()),
             ),
             (
                 "background-opacity-cells",
@@ -240,8 +237,7 @@ impl TerminalOptions {
             (
                 "copy-on-select",
                 self.copy_on_select
-                    .map(|value| value.to_string())
-                    .unwrap_or_default(),
+                    .map_or_default(|value| value.to_string()),
             ),
             ("mouse-reporting", self.mouse_reporting.to_string()),
             ("local-echo", self.local_echo.to_string()),

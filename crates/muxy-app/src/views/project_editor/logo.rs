@@ -100,7 +100,7 @@ impl Cropper {
                 })
                 .detach();
                 PreviewImage {
-                    image: Arc::new(RenderImage::new([image::Frame::new(bgra)])),
+                    image: Arc::new(muxy_ui::bgra::render_image(bgra)),
                 }
             }),
             crop,
@@ -182,7 +182,7 @@ impl AppModel {
                 (
                     logo.clone(),
                     Arc::new(gpui::Image::from_bytes(
-                        gpui::ImageFormat::Png,
+                        gpui::ImageFormat::PNG,
                         logo.to_vec(),
                     )),
                 ),
@@ -262,7 +262,9 @@ impl AppModel {
                             Some(Overlay::ProjectLogo(Cropper::new(project, source, cx)));
                         model.focus_requested = false;
                         let focus = model.overlay_focus.clone();
-                        let _ = model.window.update(cx, |_, window, _| focus.focus(window));
+                        let _ = model
+                            .window
+                            .update(cx, |_, window, cx| focus.focus(window, cx));
                         cx.notify();
                     }
                     Err(error) => {
@@ -552,7 +554,7 @@ fn crop_surface(
                 }
             }),
         )
-        .on_scroll_wheel(cx.listener(|model, event: &gpui::ScrollWheelEvent, _, cx| {
+        .on_scroll(cx.listener(|model, event: &gpui::ScrollEvent, _, cx| {
             let delta = f32::from(event.delta.pixel_delta(px(20.0)).y);
             model.zoom_project_logo((1.0 + delta * 0.01).clamp(0.5, 2.0), cx);
             cx.stop_propagation();

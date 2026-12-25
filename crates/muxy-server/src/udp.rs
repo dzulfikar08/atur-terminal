@@ -31,7 +31,7 @@ const POLL: Duration = Duration::from_millis(250);
 /// A device that stops sending for this long loses its UDP connection. The
 /// phone sends a heartbeat every two seconds, and closes its connection itself
 /// when the app leaves the foreground.
-const DEVICE_IDLE: Duration = Duration::from_secs(10 * 60);
+const DEVICE_IDLE: Duration = Duration::from_mins(10);
 const MAX_PENDING: usize = 16;
 const MAX_PENDING_PER_DEVICE: usize = 2;
 const DEFAULT_PORTS: RangeInclusive<u16> = 60001..=61000;

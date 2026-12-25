@@ -41,7 +41,7 @@ pub(super) fn decode(text: &str) -> Option<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
     let last = bytes.len().saturating_sub(4);
-    for (index, quad) in bytes.chunks_exact(4).enumerate() {
+    for (index, quad) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let padding = if index * 4 == last {
             quad.iter().rev().take_while(|byte| **byte == b'=').count()
         } else {

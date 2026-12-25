@@ -59,6 +59,7 @@ pub struct Registry {
     udp_offers: Option<crate::UdpOffers>,
     herdr: Option<Arc<crate::herdr::Herdr>>,
     pub(crate) threads: Arc<crate::thread::Threads>,
+    pub(crate) pull_watch: Arc<pull_requests::Watch>,
 }
 
 impl Registry {
@@ -69,8 +70,10 @@ impl Registry {
             Arc::clone(&activity),
             Arc::clone(&catalog),
         ));
+        threads.serve_children();
         Self {
             threads,
+            pull_watch: Arc::default(),
             activity,
             catalog,
             operations: Mutex::new(()),
@@ -120,6 +123,7 @@ impl Registry {
             crate::thread::Threads::open(threads_root, Arc::clone(&activity), Arc::clone(&catalog))
                 .with_claude_home(settings.claude_config_dir.clone()),
         );
+        threads.serve_children();
         let registry = Self {
             activity,
             catalog,
@@ -350,6 +354,17 @@ impl Registry {
                 ErrorCode::Unsupported,
                 "UDP is turned off on this server",
             )),
+        }
+    }
+
+    /// Ends the agents a killed server left running, beside the start.
+    pub fn end_orphaned_agents(&self) {
+        let threads = Arc::clone(&self.threads);
+        let started = std::thread::Builder::new()
+            .name("orphaned-agents".into())
+            .spawn(move || threads.end_orphans());
+        if let Err(error) = started {
+            log::error!("agents of an earlier server go on: {error}");
         }
     }
 
@@ -1037,14 +1052,17 @@ impl Registry {
 
     pub fn shutdown(&self) {
         crate::screen::stop_all();
-        self.threads.stop_all();
-        let mut state = lock(&self.sessions);
-        if !state.stopping {
-            state.stopping = true;
-            for handle in state.sessions.values() {
-                let _ = handle.send(session::SessionCommand::Stop);
+        {
+            let mut state = lock(&self.sessions);
+            if !state.stopping {
+                state.stopping = true;
+                for handle in state.sessions.values() {
+                    let _ = handle.send(session::SessionCommand::Stop);
+                }
             }
         }
+        // Last, as it waits for the agents to end.
+        self.threads.stop_all();
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -1135,9 +1153,13 @@ mod update_tests {
     }
 }
 
+#[path = "registry/children.rs"]
+mod children;
+mod pull_requests;
 #[cfg(test)]
 #[path = "registry/recovery.rs"]
 mod recovery;
+mod scheduled;
 #[path = "registry/threads.rs"]
 mod threads;
 

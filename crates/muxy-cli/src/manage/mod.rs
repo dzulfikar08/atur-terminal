@@ -18,6 +18,17 @@ use crate::target::Target;
 use args::{Action, Invocation, Server};
 pub(crate) use projects::folder_project;
 
+/// Where Settings → Worktrees puts a new worktree of `root` on `branch`, for
+/// this computer's server.
+pub(crate) fn worktree_directory(
+    client: &Client,
+    root: &muxy_protocol::ProjectDescriptor,
+    branch: &str,
+) -> std::result::Result<PathBuf, String> {
+    projects::default_directory(client, root, branch, branch, Paths::Local)
+        .map_err(|error| error.to_string())
+}
+
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(crate) fn run(invocation: Invocation, host: Option<SshTarget>) -> Result {

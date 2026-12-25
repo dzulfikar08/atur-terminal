@@ -354,7 +354,7 @@ fn root(client: &Client, selector: &str, paths: Paths) -> Result<ProjectDescript
 }
 
 /// Where Settings → Worktrees puts a new worktree of `root`.
-fn default_directory(
+pub(super) fn default_directory(
     client: &Client,
     root: &ProjectDescriptor,
     name: &str,

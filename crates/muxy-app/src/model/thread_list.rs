@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui::{AppContext, Context};
 use muxy_app_core::ServerId;
 use muxy_app_core::settings::AppLayout;
-use muxy_protocol::{AgentState, ThreadListing};
+use muxy_protocol::{AgentState, SessionId, ThreadListing};
 use muxy_ui::tr;
 
 use super::AppModel;
@@ -37,7 +37,8 @@ pub(crate) enum ThreadGroup {
     NeedsYou,
     /// Idle and not settled: a card on top, after those that need you.
     Recent,
-    /// A turn is running: the folded Working section.
+    /// A turn is running, or background work that the agent goes on after:
+    /// the folded Working section.
     Working,
     /// Settled by the user or by resting: the folded Settled section.
     Settled,
@@ -66,10 +67,11 @@ pub(crate) fn section_picks(
 }
 
 impl ThreadGroup {
-    /// The group of a thread in `state`, last active at `updated`, with the
+    /// The group of a thread in `state`, with background work or not, last active at `updated`, with the
     /// user's `mark` for it, at `now` (Unix milliseconds).
     pub(crate) fn place(
         state: AgentState,
+        background: bool,
         updated: u64,
         mark: Option<settled_threads::Mark>,
         now: u64,
@@ -78,6 +80,8 @@ impl ThreadGroup {
             Self::Working
         } else if settled_threads::settled(mark, state, updated, now) {
             Self::Settled
+        } else if background && state != AgentState::Blocked {
+            Self::Working
         } else if matches!(state, AgentState::Blocked | AgentState::Done) {
             Self::NeedsYou
         } else {
@@ -118,7 +122,7 @@ pub(crate) struct ThreadList {
     /// was on top (else in the sections), so they scroll only when that
     /// changes.
     #[allow(clippy::type_complexity)]
-    pub(crate) scrolled_to: std::cell::Cell<Option<((ServerId, muxy_protocol::SessionId), bool)>>,
+    pub(crate) scrolled_to: std::cell::Cell<Option<((ServerId, SessionId), bool)>>,
 }
 
 /// One thread of the Threads sidebar.
@@ -283,6 +287,59 @@ impl AppModel {
         .detach();
     }
 
+    /// The title of a thread `server` listed.
+    pub(crate) fn listed_title(&self, server: ServerId, thread: SessionId) -> Option<&str> {
+        self.threads
+            .list
+            .listed
+            .get(&server)?
+            .iter()
+            .find(|listing| listing.session == thread)
+            .map(|listing| listing.title.as_str())
+            .filter(|title| !title.trim().is_empty())
+    }
+
+    /// Shows a thread of the same computer as the one in `pane`, which may
+    /// be in another project: its listing says which.
+    pub(crate) fn show_related_thread(
+        &mut self,
+        pane: muxy_app_core::PaneId,
+        session: SessionId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.threads.views.get(&pane) else {
+            return;
+        };
+        let server = view.read(cx).server;
+        let find = move |threads: &[ThreadListing]| {
+            threads
+                .iter()
+                .find(|listing| listing.session == session)
+                .map(|listing| (listing.project, listing.provider))
+        };
+        if let Some((project, provider)) =
+            self.threads.list.listed.get(&server).and_then(|l| find(l))
+        {
+            self.show_thread(project, session, provider, cx);
+            return;
+        }
+        // Not listed yet, as in the Projects layout.
+        let Some(client) = self.threads.clients.get(&server).cloned() else {
+            return;
+        };
+        let task = cx.background_spawn(async move { client.list_threads() });
+        cx.spawn(async move |model, cx| {
+            let Some((project, provider)) = task.await.ok().and_then(|threads| find(&threads))
+            else {
+                return;
+            };
+            let _ = model.update(cx, |model, cx| {
+                model.show_thread(project, session, provider, cx);
+            });
+        })
+        .detach();
+    }
+
     /// The threads of the projects the sidebar's filter lists, most recently
     /// active first.
     pub(crate) fn listed_threads(&self) -> Vec<ListedThread<'_>> {
@@ -304,6 +361,7 @@ impl AppModel {
                     listing,
                     group: ThreadGroup::place(
                         listing.state,
+                        listing.background > 0,
                         listing.updated,
                         marks.and_then(|marks| marks.get(*server, listing.session.get())),
                         now,
@@ -340,7 +398,7 @@ impl AppModel {
     pub(crate) fn set_thread_settled(
         &mut self,
         server: ServerId,
-        session: muxy_protocol::SessionId,
+        session: SessionId,
         settled: bool,
         cx: &mut Context<Self>,
     ) {
@@ -406,7 +464,7 @@ impl AppModel {
     }
 
     /// The thread the active pane shows, if it shows one.
-    pub(crate) fn active_thread(&self) -> Option<(ServerId, muxy_protocol::SessionId)> {
+    pub(crate) fn active_thread(&self) -> Option<(ServerId, SessionId)> {
         let pane = self.active_pane()?;
         self.state
             .thread_places()
@@ -485,7 +543,22 @@ mod tests {
     const NOW: u64 = 100 * DAY;
 
     fn place(state: AgentState, updated: u64, mark: Option<Mark>) -> ThreadGroup {
-        ThreadGroup::place(state, updated, mark, NOW)
+        ThreadGroup::place(state, false, updated, mark, NOW)
+    }
+
+    #[test]
+    fn a_thread_with_background_work_is_not_finished() {
+        let fresh = NOW - 1000;
+        let place = |state, mark| ThreadGroup::place(state, true, fresh, mark, NOW);
+        assert_eq!(place(AgentState::Done, None), ThreadGroup::Working);
+        assert_eq!(place(AgentState::Idle, None), ThreadGroup::Working);
+        assert_eq!(place(AgentState::Blocked, None), ThreadGroup::NeedsYou);
+        // A server left running must not keep a thread the user settled.
+        let mark = Some(Mark {
+            updated: fresh,
+            settled: true,
+        });
+        assert_eq!(place(AgentState::Idle, mark), ThreadGroup::Settled);
     }
 
     #[test]

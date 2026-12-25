@@ -33,9 +33,9 @@ pub use adapter::{Adapter, Step, adapter_for};
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
 pub use event::{
-    Approval, ApprovalId, Compaction, Decision, FileChange, FileChangeKind, Image, Question,
-    QuestionAnswer, QuestionId, QuestionOption, QuestionPrompt, ThreadEvent, ToolKind, TurnOutcome,
-    Usage, UsageLimit,
+    Approval, ApprovalId, BackgroundTask, Compaction, Decision, FileChange, FileChangeKind, Image,
+    Question, QuestionAnswer, QuestionId, QuestionOption, QuestionPrompt, ThreadEvent, ToolKind,
+    TurnOutcome, Usage, UsageLimit,
 };
 pub use models::{
     AgentCommand, AgentListing, ModelInfo, claude_commands, claude_context_window, claude_models,
@@ -43,4 +43,4 @@ pub use models::{
 };
 pub use prompt::{PromptImage, UserPrompt};
 pub use runner::AgentRun;
-pub use spec::{Access, AgentKind, AgentSpec};
+pub use spec::{Access, AgentKind, AgentSpec, ToolServer};

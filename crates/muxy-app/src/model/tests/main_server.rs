@@ -111,7 +111,7 @@ fn quitting_skips_this_computers_server(cx: &mut TestAppContext) {
         model.receive((main, 1, Update::Connected(vec![])), cx);
         work(&main_work_second);
         model.quit(cx);
-        assert!(model.quitting == Quitting::Preserve);
+        assert_eq!(model.quitting, Quitting::Preserve);
         assert!(model.flushing.contains(&main));
         assert!(!model.flushing.contains(&ServerId::local()));
     });
@@ -150,7 +150,7 @@ fn actions_go_to_the_main_server(cx: &mut TestAppContext) {
         model.receive((main, 1, Update::Connected(vec![])), cx);
         work(&main_work);
         model.end_all_and_quit(cx);
-        assert!(model.quitting == Quitting::EndAll);
+        assert_eq!(model.quitting, Quitting::EndAll);
     });
     assert!(
         work(&main_work)

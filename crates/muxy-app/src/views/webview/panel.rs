@@ -218,9 +218,7 @@ impl AppModel {
             let owner = panel.owner.clone();
             let command = item.command.clone();
             let model = cx.weak_entity();
-            let root = extension
-                .map(|extension| extension.directory.clone())
-                .unwrap_or_default();
+            let root = extension.map_or_default(|extension| extension.directory.clone());
             chrome = chrome.with_trailing_action(PanelAction::element(
                 gpui::SharedString::from(format!("extension-panel-{}-{}", owner, item.id)),
                 item.tooltip.clone().unwrap_or_else(|| item.id.clone()),

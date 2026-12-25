@@ -9,6 +9,12 @@
 //! are `control_request`s of subtype `can_use_tool`. Prompts are written as
 //! `user` messages and may be sent at any time.
 //!
+//! A command or subagent the agent put in the background outlives its turn.
+//! `system` records of subtype `background_tasks_changed` list what runs now.
+//! When one ends (or a watch reports), the CLI starts a turn without a prompt:
+//! `init`, `status` `requesting` without `user_message_uuids`, the messages,
+//! and a `result` whose `origin.kind` is `task-notification`.
+//!
 //! The protocol is not formally documented; the transcript tests pin the
 //! shape this adapter was written against.
 
@@ -20,9 +26,9 @@ use crate::UserPrompt;
 use crate::adapter::{EXITED, drop_queued, fail_prompt, resolve_all, resolve_questions};
 use crate::json::{at, owned, str_at, u64_at, unix_seconds};
 use crate::{
-    Adapter, Approval, ApprovalId, Compaction, Decision, FileChange, FileChangeKind, Question,
-    QuestionAnswer, QuestionId, QuestionOption, QuestionPrompt, Step, ThreadEvent, ToolKind,
-    TurnOutcome, Usage, UsageLimit,
+    Access, Adapter, AgentSpec, Approval, ApprovalId, BackgroundTask, Compaction, Decision,
+    FileChange, FileChangeKind, Question, QuestionAnswer, QuestionId, QuestionOption,
+    QuestionPrompt, Step, ThreadEvent, ToolKind, TurnOutcome, Usage, UsageLimit,
 };
 
 #[derive(Debug)]
@@ -30,6 +36,10 @@ struct PendingApproval {
     request_id: String,
     input: Value,
     suggestions: Value,
+    /// The subagent that asks, by its task ID; `None` for the agent itself.
+    agent: Option<String>,
+    /// The tool asks every time: "for this thread" is a plain allow.
+    asked: bool,
 }
 
 /// An `AskUserQuestion` tool call waiting for its answers.
@@ -48,6 +58,10 @@ struct ToolCall {
 }
 
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about what the CLI does"
+)]
 pub struct ClaudeAdapter {
     next_request: u64,
     session: Option<String>,
@@ -61,13 +75,40 @@ pub struct ClaudeAdapter {
     /// Counts the messages written, which the CLI echoes by their UUID
     /// once it read them (`--replay-user-messages`).
     next_message: u64,
+    /// Sets this run's UUIDs apart from an earlier run's: a CLI that resumes
+    /// a session skips a message whose UUID the session has already.
+    run: Option<u64>,
     /// Steers written during a turn that the CLI hasn't read yet.
     unread_steers: Vec<String>,
     /// A turn ended before the CLI read its steers: it runs them as a turn
     /// of its own next, and prompts wait for that turn.
     steer_turn: bool,
+    /// The running turn's prompt while the CLI hasn't read it: a turn it
+    /// started by itself just before may still run.
+    unread_prompt: Option<String>,
+    /// The user stopped the turn while the CLI ran another one first: the
+    /// prompt's own is stopped when the CLI gets to it.
+    stop_prompt: bool,
+    /// The CLI announced a turn (`init`) while none runs.
+    announced: bool,
+    /// What runs in the background, as the CLI listed it last.
+    background: Vec<BackgroundTask>,
+    /// The subagents that other subagents run, by task ID, and theirs.
+    parents: HashMap<String, String>,
+    /// The CLI was started without asking, so it can go back to that.
+    can_bypass: bool,
+    /// Tools that ask every time (`mcp__<server>__<tool>`).
+    asked: Vec<String>,
     /// The message the stream deltas currently belong to.
     streaming_message: Option<String>,
+    /// Its text blocks that streamed and whose whole text hasn't come, by
+    /// their place in the message.
+    streamed_text: std::collections::VecDeque<u64>,
+    /// The message a whole text came for last, and the places its texts have.
+    placed_text: (String, Vec<u64>),
+    /// `Monitor` calls, and the background tasks that are theirs: the CLI
+    /// lists those like commands.
+    monitors: std::collections::HashSet<String>,
     approvals: HashMap<ApprovalId, PendingApproval>,
     questions: HashMap<QuestionId, PendingQuestion>,
     tools: HashMap<String, ToolCall>,
@@ -99,9 +140,20 @@ impl ClaudeAdapter {
 
     /// An adapter for a spec's model, whose ID says how big its context is
     /// before the first turn reports it.
-    pub fn for_spec(spec: &crate::AgentSpec) -> Self {
+    pub fn for_spec(spec: &AgentSpec) -> Self {
         Self {
             model: spec.model.clone(),
+            can_bypass: spec.access == Access::Full && !spec.plan,
+            asked: spec
+                .tools
+                .iter()
+                .flat_map(|tools| {
+                    tools
+                        .asked
+                        .iter()
+                        .map(|tool| format!("mcp__{}__{tool}", tools.name))
+                })
+                .collect(),
             ..Self::default()
         }
     }
@@ -157,17 +209,24 @@ impl ClaudeAdapter {
         match str_at(event, &["type"]) {
             Some("message_start") => {
                 self.streaming_message = str_at(event, &["message", "id"]).map(str::to_owned);
+                self.streamed_text.clear();
             }
             Some("content_block_delta") => {
                 let Some(message) = &self.streaming_message else {
                     return;
                 };
-                let item = format!("{message}:{}", u64_at(event, &["index"]));
+                let index = u64_at(event, &["index"]);
+                let item = format!("{message}:{index}");
                 match str_at(event, &["delta", "type"]) {
-                    Some("text_delta") => step.event(ThreadEvent::TextDelta {
-                        item,
-                        delta: owned(event, &["delta", "text"]),
-                    }),
+                    Some("text_delta") => {
+                        if self.streamed_text.back() != Some(&index) {
+                            self.streamed_text.push_back(index);
+                        }
+                        step.event(ThreadEvent::TextDelta {
+                            item,
+                            delta: owned(event, &["delta", "text"]),
+                        });
+                    }
                     Some("thinking_delta") => step.event(ThreadEvent::ReasoningDelta {
                         item,
                         delta: owned(event, &["delta", "thinking"]),
@@ -197,10 +256,30 @@ impl ClaudeAdapter {
         };
         for (index, block) in blocks.iter().enumerate() {
             match str_at(block, &["type"]) {
-                Some("text") if parent.is_none() => step.event(ThreadEvent::Text {
-                    item: format!("{id}:{index}"),
-                    text: owned(block, &["text"]),
-                }),
+                Some("text") if parent.is_none() => {
+                    // The CLI sends each block of a message as a record of
+                    // its own, so its place there is not its place in the
+                    // message, which the streamed parts are named by.
+                    let streamed = (self.streaming_message.as_ref() == Some(&id))
+                        .then(|| self.streamed_text.pop_front())
+                        .flatten();
+                    if self.placed_text.0 != id {
+                        self.placed_text = (id.clone(), Vec::new());
+                    }
+                    let placed = &mut self.placed_text.1;
+                    // One that didn't stream: a place no other text has.
+                    let index = streamed.unwrap_or_else(|| {
+                        let first = index as u64;
+                        (first..=first + placed.len() as u64)
+                            .find(|place| !placed.contains(place))
+                            .unwrap_or_default()
+                    });
+                    placed.push(index);
+                    step.event(ThreadEvent::Text {
+                        item: format!("{id}:{index}"),
+                        text: owned(block, &["text"]),
+                    });
+                }
                 Some("tool_use") => {
                     let tool = owned(block, &["id"]);
                     let name = str_at(block, &["name"]).unwrap_or_default();
@@ -211,6 +290,9 @@ impl ClaudeAdapter {
                     {
                         self.propose(&tool, plan, step);
                         continue;
+                    }
+                    if name == "Monitor" {
+                        self.monitors.insert(tool.clone());
                     }
                     let kind = tool_kind(name);
                     self.tools.insert(
@@ -323,8 +405,18 @@ impl ClaudeAdapter {
             context_tokens: self.context,
             context_window: self.context_window(),
         }));
+        self.announced = false;
         if !self.in_turn {
             // A result without a prompt of ours, such as a replayed one.
+            return;
+        }
+        if self.unread_prompt.is_some() && self_started(record) {
+            // The CLI had started a turn by itself when the prompt reached
+            // it, and runs the prompt next: one turn to the user.
+            self.last_message = None;
+            self.stop_prompt = self.interrupting;
+            self.withdraw_approvals(step);
+            resolve_questions(step, &mut self.questions);
             return;
         }
         let failed = record
@@ -346,8 +438,10 @@ impl ClaudeAdapter {
         };
         self.in_turn = false;
         self.interrupting = false;
+        self.unread_prompt = None;
+        self.stop_prompt = false;
         self.steer_turn = !self.unread_steers.is_empty();
-        resolve_all(step, &mut self.approvals);
+        self.withdraw_approvals(step);
         resolve_questions(step, &mut self.questions);
         // Only a turn that ended on a message of its own: a cut after a tool
         // call would leave the call without its result.
@@ -375,14 +469,105 @@ impl ClaudeAdapter {
         }
         self.in_turn = true;
         step.event(ThreadEvent::TurnStarted);
-        let (message, _) = self.user_message(&prompt);
+        let (message, uuid) = self.user_message(&prompt);
+        self.unread_prompt = Some(uuid);
         step.send(message);
+    }
+
+    /// Withdraws the approvals of the turn that ended. A background subagent
+    /// still waits for its own.
+    fn withdraw_approvals(&mut self, step: &mut Step) {
+        let ended: Vec<ApprovalId> = self
+            .approvals
+            .iter()
+            .filter(|(_, pending)| !self.in_background(pending.agent.as_deref()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.withdraw(ended, step);
+    }
+
+    /// Withdraws approvals nobody will answer. The CLI is told, so whatever
+    /// asked never waits for good; it ignores answers it doesn't wait for.
+    fn withdraw(&mut self, approvals: Vec<ApprovalId>, step: &mut Step) {
+        for id in approvals {
+            if let Some(pending) = self.approvals.remove(&id) {
+                step.send(json!({
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "success",
+                        "request_id": pending.request_id,
+                        "response": { "behavior": "deny", "message": "Nobody answered this." },
+                    },
+                }));
+                step.event(ThreadEvent::ApprovalResolved(id));
+            }
+        }
+    }
+
+    /// Whether a subagent runs in the background, itself or as a part of one
+    /// that does.
+    fn in_background(&self, agent: Option<&str>) -> bool {
+        /// Deeper than subagents nest.
+        const DEEPEST: usize = 32;
+        std::iter::successors(agent, |agent| self.parents.get(*agent).map(String::as_str))
+            .take(DEEPEST)
+            .any(|agent| self.background.iter().any(|task| task.id == agent))
+    }
+
+    /// Takes the CLI's list of what runs in the background.
+    fn background_changed(&mut self, record: &Value, step: &mut Step) {
+        let tasks: Vec<BackgroundTask> = at(record, &["tasks"])
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|task| {
+                let watch = str_at(task, &["task_id"]).is_some_and(|id| self.monitors.contains(id));
+                let kind = match str_at(task, &["task_type"]) {
+                    _ if watch => ToolKind::Other,
+                    Some("local_bash") => ToolKind::Command,
+                    Some("local_agent") => ToolKind::Subagent,
+                    _ => ToolKind::Other,
+                };
+                Some(BackgroundTask {
+                    id: str_at(task, &["task_id"])?.to_owned(),
+                    kind,
+                    title: owned(task, &["description"]),
+                })
+            })
+            .collect();
+        if tasks == self.background {
+            return;
+        }
+        let waited: Vec<ApprovalId> = self
+            .approvals
+            .iter()
+            .filter(|(_, pending)| self.in_background(pending.agent.as_deref()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.background = tasks;
+        // A subagent that ended asks nothing any more.
+        let ended = waited
+            .into_iter()
+            .filter(|id| {
+                let agent = self.approvals.get(id).and_then(|p| p.agent.as_deref());
+                !self.in_background(agent)
+            })
+            .collect();
+        self.withdraw(ended, step);
+        step.event(ThreadEvent::Background(self.background.clone()));
     }
 
     /// The CLI's input message of a prompt, and the UUID it echoes it by.
     fn user_message(&mut self, prompt: &UserPrompt) -> (Value, String) {
         self.next_message += 1;
-        let uuid = format!("00000000-0000-4000-8000-{:012x}", self.next_message);
+        let run = *self.run.get_or_insert_with(random);
+        let uuid = format!(
+            "{:08x}-{:04x}-4{:03x}-8000-{:012x}",
+            run >> 32,
+            run >> 16 & 0xffff,
+            run & 0xfff,
+            self.next_message
+        );
         let content = if prompt.images.is_empty() {
             json!(prompt.text)
         } else {
@@ -410,13 +595,107 @@ impl ClaudeAdapter {
         (message, uuid)
     }
 
-    /// The CLI runs a steer that came too late for its turn as a turn of
-    /// its own: it echoes it, or its output arrives, while no turn runs.
-    fn steered_turn(&mut self, step: &mut Step) {
-        if !self.in_turn && self.steer_turn {
+    /// A `system` record: the session, the CLI's own work and its notes.
+    fn system(&mut self, record: &Value, step: &mut Step) {
+        match str_at(record, &["subtype"]) {
+            Some("init") => {
+                if let Some(model) = str_at(record, &["model"]) {
+                    self.model = Some(model.to_owned());
+                }
+                // The first one belongs to a prompt, or to a resumed session
+                // whose output says so itself.
+                self.announced = !self.in_turn && self.session.is_some();
+                let session = owned(record, &["session_id"]);
+                if self.session.as_deref() != Some(session.as_str()) {
+                    self.session = Some(session.clone());
+                    step.event(ThreadEvent::Ready {
+                        session_id: session,
+                    });
+                }
+            }
+            Some("status") => {
+                if str_at(record, &["status"]) == Some("requesting") {
+                    self.requesting(record, step);
+                }
+            }
+            Some("background_tasks_changed") => {
+                self.background_changed(record, step);
+            }
+            Some("task_started") => {
+                if let (Some(task), Some(call)) = (
+                    str_at(record, &["task_id"]),
+                    str_at(record, &["tool_use_id"]),
+                ) && self.monitors.contains(call)
+                {
+                    self.monitors.insert(task.to_owned());
+                    if let Some(listed) = self.background.iter_mut().find(|t| t.id == task) {
+                        listed.kind = ToolKind::Other;
+                        step.event(ThreadEvent::Background(self.background.clone()));
+                    }
+                }
+                if let (Some(task), Some(parent)) = (
+                    str_at(record, &["task_id"]),
+                    str_at(record, &["parent_task_id"]),
+                ) {
+                    self.parents.insert(task.to_owned(), parent.to_owned());
+                }
+            }
+            Some("task_notification") => {
+                self.parents
+                    .remove(str_at(record, &["task_id"]).unwrap_or_default());
+            }
+            Some("compact_boundary") => {
+                // The context is smaller now; its new size comes with the
+                // next message.
+                self.context = 0;
+                step.event(ThreadEvent::Compacted(Compaction {
+                    automatic: str_at(record, &["compact_metadata", "trigger"]) == Some("auto"),
+                    tokens_before: u64_at(record, &["compact_metadata", "pre_tokens"]),
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    /// The CLI works while no turn of ours runs: on a steer that came too
+    /// late for its turn, or on what a background task reported.
+    fn turn_without_prompt(&mut self, step: &mut Step) {
+        self.announced = false;
+        if !self.in_turn {
             self.steer_turn = false;
             self.in_turn = true;
+            step.event(ThreadEvent::Unprompted);
             step.event(ThreadEvent::TurnStarted);
+        }
+    }
+
+    /// The CLI asks the model, for the prompts `user_message_uuids` names or,
+    /// without it, for a turn of its own.
+    fn requesting(&mut self, record: &Value, step: &mut Step) {
+        let ours: Vec<&str> = at(record, &["user_message_uuids"])
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        for uuid in ours {
+            self.prompt_read(uuid, step);
+        }
+        // Only after an `init`, which every turn begins with: a turn that
+        // starts here must also end.
+        if self.announced {
+            self.turn_without_prompt(step);
+        }
+    }
+
+    /// The CLI got to the running turn's prompt.
+    fn prompt_read(&mut self, uuid: &str, step: &mut Step) {
+        if self.unread_prompt.as_deref() != Some(uuid) {
+            return;
+        }
+        self.unread_prompt = None;
+        if std::mem::take(&mut self.stop_prompt) {
+            self.control_request(step, json!({ "subtype": "interrupt" }));
         }
     }
 
@@ -425,9 +704,10 @@ impl ClaudeAdapter {
         let Some(uuid) = str_at(record, &["uuid"]) else {
             return;
         };
+        self.prompt_read(uuid, step);
         if let Some(position) = self.unread_steers.iter().position(|unread| unread == uuid) {
             self.unread_steers.remove(position);
-            self.steered_turn(step);
+            self.turn_without_prompt(step);
         }
     }
 
@@ -495,12 +775,13 @@ impl ClaudeAdapter {
             .cloned()
             .unwrap_or(Value::Null);
         let id = ApprovalId(request_id.clone());
+        let asked = self.asked.iter().any(|tool| tool == name);
         step.event(ThreadEvent::ApprovalRequested(Approval {
             id: id.clone(),
             kind: tool_kind(name),
             title: tool_title(name, &input),
             item: str_at(request, &["tool_use_id"]).map(str::to_owned),
-            can_allow_for_session: suggestions.as_array().is_some_and(|s| !s.is_empty()),
+            can_allow_for_session: !asked && suggestions.as_array().is_some_and(|s| !s.is_empty()),
         }));
         self.approvals.insert(
             id,
@@ -508,9 +789,27 @@ impl ClaudeAdapter {
                 request_id,
                 input,
                 suggestions,
+                agent: str_at(request, &["agent_id"]).map(str::to_owned),
+                asked,
             },
         );
     }
+}
+
+/// A number no other run has; the standard library seeds its hashers at
+/// random.
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.finish()
+}
+
+/// Whether a `result` ends a turn no user message started, such as the one
+/// after a background task ended (`{"origin": {"kind": "task-notification"}}`).
+/// The result of a prompt has no origin.
+fn self_started(record: &Value) -> bool {
+    str_at(record, &["origin", "kind"]).is_some_and(|kind| kind != "human")
 }
 
 /// The usage limit a `rate_limit_event` reports, when it is near or reached.
@@ -704,26 +1003,18 @@ impl Adapter for ClaudeAdapter {
         let parent = str_at(&record, &["parent_tool_use_id"]).map(str::to_owned);
         let top_level = parent.is_none();
         match str_at(&record, &["type"]) {
-            Some("system") if str_at(&record, &["subtype"]) == Some("init") => {
-                if let Some(model) = str_at(&record, &["model"]) {
-                    self.model = Some(model.to_owned());
-                }
-                let session = owned(&record, &["session_id"]);
-                if self.session.as_deref() != Some(session.as_str()) {
-                    self.session = Some(session.clone());
-                    step.event(ThreadEvent::Ready {
-                        session_id: session,
-                    });
-                }
-            }
+            Some("system") => self.system(&record, &mut step),
             Some("stream_event") if top_level => {
-                self.steered_turn(&mut step);
+                self.turn_without_prompt(&mut step);
                 if let Some(event) = record.get("event") {
                     self.stream_event(event, &mut step);
                 }
             }
             Some("assistant") => {
-                self.steered_turn(&mut step);
+                // A background subagent's messages belong to no turn.
+                if top_level {
+                    self.turn_without_prompt(&mut step);
+                }
                 if top_level && let Some(uuid) = str_at(&record, &["uuid"]) {
                     let ends_in_tool = at(&record, &["message", "content"])
                         .and_then(Value::as_array)
@@ -743,15 +1034,6 @@ impl Adapter for ClaudeAdapter {
                 if let Some(message) = record.get("message") {
                     self.tool_results(message, &record, &mut step);
                 }
-            }
-            Some("system") if str_at(&record, &["subtype"]) == Some("compact_boundary") => {
-                // The context is smaller now; its new size comes with the
-                // next message.
-                self.context = 0;
-                step.event(ThreadEvent::Compacted(Compaction {
-                    automatic: str_at(&record, &["compact_metadata", "trigger"]) == Some("auto"),
-                    tokens_before: u64_at(&record, &["compact_metadata", "pre_tokens"]),
-                }));
             }
             Some("rate_limit_event") => {
                 // Healthy again: a later warning is news.
@@ -841,13 +1123,22 @@ impl Adapter for ClaudeAdapter {
             Decision::Allow => json!({ "behavior": "allow", "updatedInput": pending.input }),
             Decision::AllowForSession => {
                 let mut allow = json!({ "behavior": "allow", "updatedInput": pending.input });
-                // Without suggestions there is nothing to remember: a plain allow.
-                if pending
-                    .suggestions
-                    .as_array()
-                    .is_some_and(|s| !s.is_empty())
+                // Without suggestions there is nothing to remember: a plain
+                // allow. Claude Code suggests saving rules to the project's
+                // `.claude/settings.local.json`, which would hold for every
+                // later thread there: kept for this session only.
+                if let Value::Array(mut suggestions) = pending.suggestions
+                    && !suggestions.is_empty()
+                    && !pending.asked
                 {
-                    allow["updatedPermissions"] = pending.suggestions;
+                    for suggestion in &mut suggestions {
+                        if let Some(object) = suggestion.as_object_mut()
+                            && object.contains_key("destination")
+                        {
+                            object.insert("destination".to_owned(), json!("session"));
+                        }
+                    }
+                    allow["updatedPermissions"] = Value::Array(suggestions);
                 }
                 allow
             }
@@ -889,10 +1180,45 @@ impl Adapter for ClaudeAdapter {
         step
     }
 
+    /// Claude Code takes all of it while it runs, except to stop asking when
+    /// it was not started so: until its restart it asks before commands only.
+    fn configure(&mut self, spec: &AgentSpec) -> (Step, bool) {
+        let mut step = self.restrict(spec);
+        let allowed =
+            self.can_bypass || spec.claude_mode() != Access::Full.claude_permission_mode();
+        let model = spec.model.as_deref().unwrap_or("default");
+        self.control_request(&mut step, json!({ "subtype": "set_model", "model": model }));
+        self.control_request(
+            &mut step,
+            json!({ "subtype": "apply_flag_settings", "settings": {
+                "effortLevel": spec.effort, "fastMode": spec.fast,
+            } }),
+        );
+        (step, allowed)
+    }
+
+    /// The CLI uses it from the next tool call on, its subagents too.
+    fn restrict(&mut self, spec: &AgentSpec) -> Step {
+        let mut step = Step::default();
+        let full = Access::Full.claude_permission_mode();
+        let mode = match spec.claude_mode() {
+            mode if mode == full && !self.can_bypass => {
+                Access::AcceptEdits.claude_permission_mode()
+            }
+            mode => mode,
+        };
+        self.control_request(
+            &mut step,
+            json!({ "subtype": "set_permission_mode", "mode": mode }),
+        );
+        step
+    }
+
     fn closed(&mut self) -> Step {
         let mut step = Step::default();
         resolve_all(&mut step, &mut self.approvals);
         resolve_questions(&mut step, &mut self.questions);
+        self.background.clear();
         if self.in_turn {
             self.in_turn = false;
             step.event(ThreadEvent::TurnFinished(TurnOutcome::Failed(

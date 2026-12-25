@@ -191,6 +191,67 @@ fn claude_allow_for_session_without_suggestions_is_a_plain_allow() {
     assert!(response.get("updatedPermissions").is_none());
 }
 
+/// "Allow for this thread" holds for the thread's session only: Claude
+/// Code suggests saving the rule to the project's settings, which would hold
+/// for every later thread there.
+#[test]
+fn claude_allow_for_session_stays_in_the_session() {
+    let mut adapter = ClaudeAdapter::new();
+    adapter.prompt("go");
+    adapter.receive(json!({
+        "type": "control_request", "request_id": "r1",
+        "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "touch a" },
+                     "permission_suggestions": [
+                        { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "touch a" }],
+                          "behavior": "allow", "destination": "localSettings" },
+                        { "type": "addDirectories", "directories": ["/x"], "destination": "userSettings" }
+                     ] }
+    }));
+    let reply = adapter.answer(&ApprovalId("r1".to_owned()), Decision::AllowForSession);
+    let permissions = &reply.send[0]["response"]["response"]["updatedPermissions"];
+    let destinations: Vec<&Value> = permissions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|permission| &permission["destination"])
+        .collect();
+    assert_eq!(destinations, [&json!("session"), &json!("session")]);
+    assert_eq!(permissions[0]["rules"][0]["ruleContent"], "touch a");
+}
+
+/// Tools that change GitHub ask every time: no "for this thread", and an
+/// answer that says so is a plain allow.
+#[test]
+fn claude_tools_that_ask_every_time_are_allowed_once() {
+    let mut spec = AgentSpec::claude(PathBuf::from("/work"));
+    spec.tools = Some(atur_agent::ToolServer {
+        name: "atur".to_owned(),
+        program: "/atur-term".to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+        allowed: Vec::new(),
+        asked: vec!["merge".to_owned()],
+    });
+    let mut adapter = ClaudeAdapter::for_spec(&spec);
+    adapter.prompt("go");
+    let asked = adapter.receive(json!({
+        "type": "control_request", "request_id": "r1",
+        "request": { "subtype": "can_use_tool", "tool_name": "mcp__atur__merge", "input": {},
+                     "permission_suggestions": [
+                        { "type": "addRules", "rules": [{ "toolName": "mcp__atur__merge" }],
+                          "behavior": "allow", "destination": "localSettings" }
+                     ] }
+    }));
+    let Some(ThreadEvent::ApprovalRequested(approval)) = asked.events.first() else {
+        panic!("{asked:?}");
+    };
+    assert!(!approval.can_allow_for_session);
+    let reply = adapter.answer(&ApprovalId("r1".to_owned()), Decision::AllowForSession);
+    let response = &reply.send[0]["response"]["response"];
+    assert_eq!(response["behavior"], "allow");
+    assert!(response.get("updatedPermissions").is_none());
+}
+
 fn acp_ready() -> AcpAdapter {
     let mut adapter = AcpAdapter::new(&AgentSpec::antigravity(PathBuf::from("/work")));
     adapter.start();

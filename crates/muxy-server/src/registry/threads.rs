@@ -32,19 +32,21 @@ impl Registry {
         request: &StartThread,
         requester: Option<&crate::connection::Outbox>,
     ) -> Result<SessionInfo, ServerError> {
-        self.start_titled_thread(request, requester, None, None, None)
+        self.start_titled_thread(request, requester, None, None, None, None)
     }
 
     /// Starts a thread under `title`, or the first line of its prompt, with
     /// its agent keeping its sessions in `home` if set.
-    fn start_titled_thread(
+    pub(super) fn start_titled_thread(
         &self,
         request: &StartThread,
         requester: Option<&crate::connection::Outbox>,
         title: Option<String>,
         home: Option<discover::AgentHome>,
         imported: Option<crate::thread::Imported>,
+        maker: Option<super::children::StartedBy>,
     ) -> Result<SessionInfo, ServerError> {
+        let (maker, sender) = maker.map_or((None, None), |by| (Some(by.maker), Some(by.sender)));
         let operation = self.session_operation();
         // Images the first prompt can't carry fail the start, before a
         // thread exists that would never get its prompt.
@@ -90,7 +92,7 @@ impl Registry {
             .reserve(request.operation, &info, Some(summary))
             .and_then(|()| {
                 self.threads
-                    .start(info.clone(), request, title, home, imported)
+                    .start(info.clone(), request, title, home, imported, maker)
                     .inspect_err(|error| {
                         if let Err(failed) = self.catalog.fail_creation(request.operation, error) {
                             log::error!("thread creation failure was not saved: {failed}");
@@ -111,9 +113,12 @@ impl Registry {
         }
         // Other sessions start while the first prompt's images are encoded.
         drop(operation);
-        if let Some(prompt) = &request.prompt
-            && let Err(error) = thread.prompt_with(prompt, request.images.clone(), false)
-        {
+        let sent = match (&request.prompt, sender) {
+            (Some(prompt), Some(sender)) => thread.prompt_from(prompt, sender, false),
+            (Some(prompt), None) => thread.prompt_with(prompt, request.images.clone(), false),
+            (None, _) => Ok(()),
+        };
+        if let Err(error) = sent {
             // The session exists: the thread shows why its prompt is missing.
             log::warn!("thread {:x}: first prompt failed: {error}", id.get());
             thread.warn(format!(
@@ -346,7 +351,7 @@ impl Registry {
         // Checked before the terminal ends, so a refusal leaves it running.
         self.threads.ensure_agent(found.provider)?;
         self.end(terminal)?;
-        self.start_titled_thread(&request, requester, title, Some(found.home), None)
+        self.start_titled_thread(&request, requester, title, Some(found.home), None, None)
     }
 
     /// T3 Code's conversations a thread can continue, newest first, each
@@ -447,6 +452,7 @@ impl Registry {
                 history,
                 fork: None,
             }),
+            None,
         )
     }
 
@@ -491,6 +497,7 @@ impl Registry {
                 history: Vec::new(),
                 fork: Some(seed.fork),
             }),
+            None,
         )
     }
 
@@ -510,6 +517,9 @@ impl Registry {
             .map(|agent| (agent.session, agent.state))
             .collect();
         let updated = self.threads.index.updated();
+        let background = self.threads.background();
+        let parents = self.threads.index.parents();
+        let badges = self.threads.index.pull_request_badges();
         let mut threads: Vec<ThreadListing> = self
             .catalog
             .threads()
@@ -528,6 +538,9 @@ impl Registry {
                     ) => *state,
                     _ => muxy_protocol::AgentState::Idle,
                 },
+                background: background.get(&info.id).copied().unwrap_or(0),
+                parent: parents.get(&info.id).copied(),
+                pull_request: badges.get(&info.id).copied(),
             })
             .collect();
         threads.sort_by(|a, b| {

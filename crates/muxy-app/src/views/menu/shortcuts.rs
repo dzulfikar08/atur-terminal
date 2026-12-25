@@ -62,18 +62,20 @@ impl Command {
                 })
             })?;
         Some(
-            gpui::Keystroke::parse(chord.as_str())
-                .map_or_else(|_| chord.to_string(), |key| key.to_string()),
+            muxy_ui::shortcuts::parse_keystroke(chord.as_str()).map_or_else(
+                |_| chord.to_string(),
+                |key| key.display(muxy_ui::shortcuts::host_os()).to_string(),
+            ),
         )
     }
 }
 
 fn application_handles(chord: &KeyChord, cx: &App) -> bool {
-    let Ok(key) = gpui::Keystroke::parse(chord.as_str()) else {
+    let Ok(key) = muxy_ui::shortcuts::parse_keystroke(chord.as_str()) else {
         return true;
     };
     let mut contexts = [
-        gpui::KeyContext::new_with_defaults(),
+        gpui::KeyContext::new_with_defaults(muxy_ui::shortcuts::host_os()),
         gpui::KeyContext::default(),
         gpui::KeyContext::default(),
     ];

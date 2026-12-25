@@ -47,6 +47,19 @@ impl Surface {
     pub fn buffer(&self) -> &core_video::pixel_buffer::CVPixelBuffer {
         &self.0
     }
+
+    /// The same buffer as the `objc2` type GPUI paints, retained once more.
+    pub fn retained(&self) -> objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer> {
+        use core_foundation::base::TCFType;
+        let pointer = self.0.as_concrete_TypeRef().cast();
+        #[allow(unsafe_code, reason = "both bindings name the same CoreVideo object")]
+        // SAFETY: the pointer is a live, non-null `CVPixelBuffer` owned by `self.0`,
+        // and `retain` adds the reference that the returned handle releases.
+        let retained = unsafe {
+            objc2_core_foundation::CFRetained::retain(std::ptr::NonNull::new_unchecked(pointer))
+        };
+        retained
+    }
 }
 
 // SAFETY: a `CVPixelBuffer` is a `CoreFoundation` object, whose retain and release

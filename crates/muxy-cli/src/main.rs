@@ -5,6 +5,7 @@ mod browser;
 mod clipboard;
 mod input;
 mod manage;
+mod mcp;
 mod mobile;
 mod open;
 mod projects;
@@ -49,6 +50,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::Open(folder) => open::run(&folder)?,
         Command::Browser(invocation) => browser::run(*invocation)?,
         Command::Screen(command) => screen::run(command)?,
+        Command::Mcp => mcp::run()?,
         Command::InstallSkills(directories) => {
             let home = std::env::home_dir();
             let mut stdout = io::stdout().lock();

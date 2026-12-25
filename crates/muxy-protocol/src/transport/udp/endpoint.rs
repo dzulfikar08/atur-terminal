@@ -45,11 +45,11 @@ pub struct Options {
 
 impl Options {
     pub const CLIENT: Self = Self {
-        idle_timeout: Duration::from_secs(5 * 60),
+        idle_timeout: Duration::from_mins(5),
         claim_timeout: Duration::from_secs(60),
     };
     pub const SERVER: Self = Self {
-        idle_timeout: Duration::from_secs(60 * 60),
+        idle_timeout: Duration::from_hours(1),
         claim_timeout: Duration::from_secs(60),
     };
 }

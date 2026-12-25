@@ -18,7 +18,7 @@ fn pane(window: &mut Window, cx: &mut Context<TerminalPane>) -> TerminalPane {
     );
     prepare_mouse(&mut pane);
     pane.server_input = true;
-    pane.focus.focus(window);
+    pane.focus.focus(window, cx);
     pane
 }
 
@@ -78,6 +78,7 @@ fn server_keys_join_text_input_and_report_repeat_and_paired_release(cx: &mut Tes
             modifiers: gpui::Modifiers::default(),
         },
         is_held: true,
+        prefer_character_input: false,
     });
     cx.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse("a").unwrap(),
@@ -105,7 +106,7 @@ fn server_keys_join_text_input_and_report_repeat_and_paired_release(cx: &mut Tes
     cx.simulate_keystrokes("cmd-backspace cmd-left cmd-right cmd-k");
     for key in ["cmd-backspace", "cmd-left", "cmd-right", "cmd-k"] {
         cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            keystroke: muxy_ui::shortcuts::parse_keystroke(key).unwrap(),
         });
     }
     cx.run_until_parked();
@@ -143,12 +144,13 @@ fn nonprinting_keys_infer_repeat_when_cocoa_loses_the_held_flag(cx: &mut TestApp
     ] {
         for _ in 0..2 {
             cx.simulate_event(gpui::KeyDownEvent {
-                keystroke: gpui::Keystroke::parse(name).unwrap(),
+                keystroke: muxy_ui::shortcuts::parse_keystroke(name).unwrap(),
                 is_held: false,
+                prefer_character_input: false,
             });
         }
         cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse(name).unwrap(),
+            keystroke: muxy_ui::shortcuts::parse_keystroke(name).unwrap(),
         });
         cx.run_until_parked();
         let events = sent.borrow().clone();
@@ -190,6 +192,7 @@ fn composition_commits_once_without_a_fictitious_key_or_paste(cx: &mut TestAppCo
             modifiers: gpui::Modifiers::default(),
         },
         is_held: false,
+        prefer_character_input: false,
     });
     cx.update(|window, cx| {
         pane.update(cx, |pane, cx| {
@@ -222,12 +225,12 @@ fn server_input_respects_overrides_app_actions_ime_and_unbinding(cx: &mut TestAp
     assert!(sent.borrow().is_empty());
     cx.update(|window, cx| {
         pane.update(cx, |pane, _| pane.composition.text.clear());
-        cx.focus_handle().focus(window);
+        cx.focus_handle().focus(window, cx);
     });
     cx.simulate_keystrokes("cmd-backspace cmd-k");
     assert!(sent.borrow().is_empty());
     cx.update(|window, cx| {
-        pane.update(cx, |pane, _| pane.focus.focus(window));
+        pane.update(cx, |pane, cx| pane.focus.focus(window, cx));
         cx.bind_keys([gpui::KeyBinding::new(
             "cmd-k",
             muxy_ui::text_input::Copy,
@@ -249,7 +252,7 @@ fn server_input_respects_overrides_app_actions_ime_and_unbinding(cx: &mut TestAp
     cx.simulate_keystrokes("cmd-k shift-enter");
     for key in ["cmd-k", "shift-enter"] {
         cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            keystroke: muxy_ui::shortcuts::parse_keystroke(key).unwrap(),
         });
     }
     cx.run_until_parked();

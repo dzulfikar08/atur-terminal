@@ -129,7 +129,7 @@ impl Painter<'_> {
             let Some(pixels) = self.data.get_mut(start..start + take * 4) else {
                 return Err(protocol_error("ZRLE tile lies outside the framebuffer"));
             };
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 pixel[0] = color[0];
                 pixel[1] = color[1];
                 pixel[2] = color[2];

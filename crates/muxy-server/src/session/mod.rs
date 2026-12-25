@@ -1,6 +1,8 @@
 pub(crate) mod backing;
 mod checkpoint;
 mod metadata;
+#[cfg(target_os = "macos")]
+pub(crate) use metadata::{process_ids, process_listing, processes};
 mod owner;
 mod prompt_marks;
 mod sizing;

@@ -42,7 +42,15 @@ A started thread's header has the same tools, at the right of its title:
 - **Git**: Commit, Commit & push, Push and **Create PR**, which opens GitHub's
   or GitLab's page for a pull request of the branch in your browser (hidden
   for other hosts; no `gh` needed);
-- the diff panel, with the number of changed files.
+- the diff panel, with the number of changed files;
+- the thread's **pull requests**: the one its branch has, those its agent
+  created, and any you or the agent linked, each a chip with its number,
+  state and checks. A click shows its checks (each opens its page), reviews
+  and conflicts, with **Open on GitHub**, **Watch**, and **Merge** by the
+  methods the repository allows; Merge asks first and merges only the commit
+  you saw. Watching wakes the agent when checks fail or pass, a review or
+  comment arrives, a conflict appears, or the pull request is merged or
+  closed. This needs `gh`, signed in, on the thread's server.
 
 On a narrow window the less important items move into the `…` menu.
 
@@ -59,6 +67,10 @@ add one-off instructions for the AI.
 pull request with an AI-written title and description. It follows the
 repository's pull request template when there is one. It needs uncommitted
 changes and a GitHub remote named `origin`.
+
+Nothing is pushed when that would put commits on the default branch or the
+pull request's base: on the default branch itself, on a detached HEAD, or
+from a branch that pushes to one of them. Make a branch first.
 
 When the branch has a pull request, the status bar shows its number, state,
 and checks. From there you can merge (merge commit, squash, or rebase), update

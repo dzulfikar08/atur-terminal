@@ -245,7 +245,7 @@ impl RenderOnce for IconButton {
             button = button.track_focus(&focus_handle).on_mouse_down(
                 MouseButton::Left,
                 move |_, window, cx| {
-                    window.focus(&focus_for_mouse);
+                    window.focus(&focus_for_mouse, cx);
                     cx.stop_propagation();
                 },
             );

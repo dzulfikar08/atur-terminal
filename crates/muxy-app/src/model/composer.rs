@@ -83,7 +83,7 @@ impl AppModel {
         self.open_composer(cx);
         self.blur_webviews(cx);
         if let Some(view) = &self.composer.view {
-            view.focus_handle(cx).focus(window);
+            view.focus_handle(cx).focus(window, cx);
         }
         self.focus_requested = false;
     }
@@ -564,7 +564,9 @@ impl AppModel {
                     active.update(cx, |view, cx| view.menu_action(*command, cx));
                 }
                 let focus = active.focus_handle(cx);
-                let _ = model.window.update(cx, |_, window, _| focus.focus(window));
+                let _ = model
+                    .window
+                    .update(cx, |_, window, cx| focus.focus(window, cx));
                 model.focus_requested = false;
             });
         })
@@ -628,7 +630,9 @@ impl AppModel {
         self.overlay_subscription = None;
         self.overlay = Some(crate::views::overlays::Overlay::Menu(menu));
         let focus = self.overlay_focus.clone();
-        let _ = self.window.update(cx, |_, window, _| focus.focus(window));
+        let _ = self
+            .window
+            .update(cx, |_, window, cx| focus.focus(window, cx));
         cx.notify();
     }
 }

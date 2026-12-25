@@ -13,11 +13,11 @@ use atur_screen::{
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, canvas, div, point, px, size,
+    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, canvas, div, point, px, size,
 };
 use muxy_app_core::ServerId;
 use muxy_ui::components::Tooltip;
@@ -548,7 +548,7 @@ impl ScreenView {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         if self.set_button(event.button, true) {
             self.send_pointer(event.position, event.modifiers, window, cx);
         }
@@ -577,15 +577,12 @@ impl ScreenView {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The remote desktop draws its own pointer.
+        muxy_ui::cursor::hide_until_mouse_moves();
         self.send_pointer(event.position, event.modifiers, window, cx);
     }
 
-    fn scroll_wheel(
-        &mut self,
-        event: &ScrollWheelEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn scroll_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Phase::Live(screen) = &self.phase else {
             return;
         };
@@ -631,7 +628,7 @@ fn texture(frame: &atur_screen::Frame) -> Option<Arc<RenderImage>> {
                 return None;
             }
             let buffer = image::RgbaImage::from_raw(frame.width, frame.height, bytes.to_vec())?;
-            Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+            Some(Arc::new(muxy_ui::bgra::render_image(buffer)))
         }
         #[cfg(target_os = "macos")]
         atur_screen::Pixels::Surface(_) => None,
@@ -643,13 +640,19 @@ fn paint_picture(shown: &Shown, rect: Bounds<Pixels>, window: &mut Window) {
     match &shown.frame.pixels {
         atur_screen::Pixels::Bgra(_) => {
             if let Some(image) = &shown.image {
-                let _ =
-                    window.paint_image(rect, gpui::Corners::all(px(0.0)), image.clone(), 0, false);
+                let _ = window.paint_image(
+                    rect,
+                    rect,
+                    gpui::Corners::all(px(0.0)),
+                    image.clone(),
+                    0,
+                    false,
+                );
             }
         }
         #[cfg(target_os = "macos")]
         atur_screen::Pixels::Surface(surface) => {
-            window.paint_surface(rect, surface.buffer().clone());
+            window.paint_surface(rect, surface.retained());
         }
     }
 }
@@ -716,8 +719,7 @@ impl ScreenView {
             .left_0()
             .right_0()
             .bottom_0()
-            .overflow_hidden()
-            .cursor(CursorStyle::None);
+            .overflow_hidden();
         for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
             area = area
                 .on_mouse_down(button, cx.listener(Self::mouse_down))
@@ -725,7 +727,7 @@ impl ScreenView {
                 .on_mouse_up_out(button, cx.listener(Self::mouse_up_out));
         }
         area.on_mouse_move(cx.listener(Self::mouse_move))
-            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .on_scroll(cx.listener(Self::scroll_wheel))
             .child(
                 canvas(
                     move |bounds, _, _| viewport.set(bounds),

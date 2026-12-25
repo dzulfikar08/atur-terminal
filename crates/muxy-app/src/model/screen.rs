@@ -108,7 +108,7 @@ impl AppModel {
                 ScreenViewEvent::Retry => model.retry_screen(view, cx),
             },
         ));
-        view.focus_handle(cx).focus(window);
+        view.focus_handle(cx).focus(window, cx);
         self.overlay = Some(Overlay::Screen(view));
         cx.notify();
     }

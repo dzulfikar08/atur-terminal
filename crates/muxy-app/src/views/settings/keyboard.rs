@@ -160,7 +160,7 @@ impl SettingsView {
         self.results.dirty = true;
         self.recording = Some(id.into());
         self.errors.remove(id);
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         cx.notify();
     }
 

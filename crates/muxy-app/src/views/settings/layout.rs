@@ -77,7 +77,7 @@ impl SettingsView {
         self.query.clear();
         self.results.reset();
         self.search.update(cx, |search, cx| search.set_text("", cx));
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         if category == Category::Server {
             cx.emit(SettingsEvent::ReadServer);
         }
@@ -158,8 +158,8 @@ impl SettingsView {
 
     fn titlebar(&self, id: &'static str) -> gpui::Stateful<gpui::Div> {
         let focus = self.focus.clone();
-        titlebar::background(id).on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
-            focus.focus(window);
+        titlebar::background(id).on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+            focus.focus(window, cx);
         })
     }
 

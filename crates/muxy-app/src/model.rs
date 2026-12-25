@@ -27,6 +27,7 @@ pub(crate) use remote_servers::{
 mod screen;
 mod server_status;
 mod servers;
+mod t3_task_import;
 pub(crate) use server_status::ServerStatus;
 pub(crate) mod settled_threads;
 mod tabs;
@@ -82,8 +83,8 @@ impl PaneView {
             .into_any_element()
     }
 
-    pub(crate) fn focus(&self, window: &mut Window, cx: &gpui::App) {
-        self.view.read(cx).focus.focus(window);
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
+        self.view.read(cx).focus.clone().focus(window, cx);
     }
 }
 
@@ -427,6 +428,10 @@ impl AppModel {
         reason = "Application startup wires independent state and subscriptions"
     )]
     pub(crate) fn new(boot: Boot, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // GPUI 0.3's test scheduler rejects wakeups from the app's worker threads
+        // unless the test allows parking, as GPUI 0.2 did.
+        #[cfg(test)]
+        cx.background_executor().allow_parking();
         let events = cx.spawn(async move |this, cx| {
             while let Ok(update) = boot.updates.recv().await {
                 if this
@@ -630,7 +635,7 @@ impl AppModel {
         model.sync_pane_focus(cx);
         model.save_bounds(window, cx);
         model.save(cx);
-        model.focus.focus(window);
+        model.focus.focus(window, cx);
         if let Some(tab) = model.active_tab() {
             model
                 .navigation
@@ -3549,10 +3554,10 @@ mod tests {
                 ),
                 cx,
             );
-            assert!(model.servers.local.connection == ConnectionState::Connecting);
+            assert_eq!(model.servers.local.connection, ConnectionState::Connecting);
             model.receive((ServerId::local(), 2, Update::Connected(vec![])), cx);
             acknowledge_catalog(model, cx);
-            assert!(model.servers.local.connection == ConnectionState::Ready);
+            assert_eq!(model.servers.local.connection, ConnectionState::Ready);
             assert!(model.state.home().tabs.is_empty());
             assert!(model.grids.is_empty());
         });
@@ -3803,7 +3808,7 @@ mod tests {
                 ),
                 cx,
             );
-            assert!(model.quitting == Quitting::Idle);
+            assert_eq!(model.quitting, Quitting::Idle);
             assert_eq!(model.state.home().tabs.len(), 1);
             assert!(
                 model
@@ -3905,15 +3910,13 @@ mod tests {
 
     fn screen(view: &Entity<AppModel>, cx: &VisualTestContext) -> String {
         view.read_with(cx, |model, cx| {
-            active_grid(model, cx)
-                .map(|grid| {
-                    (0..grid.rows.len())
-                        .map(|row| grid.row_text(row))
-                        .filter(|row| !row.trim().is_empty())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .unwrap_or_default()
+            active_grid(model, cx).map_or_default(|grid| {
+                (0..grid.rows.len())
+                    .map(|row| grid.row_text(row))
+                    .filter(|row| !row.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
         })
     }
 

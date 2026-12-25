@@ -185,3 +185,44 @@ fn removed_variables_do_not_reach_the_agent() {
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "unset kept");
     let _ = std::fs::remove_file(out);
 }
+
+/// Claude Code puts each background command in a process group of its own,
+/// which killing the agent's group doesn't reach: the agent must get to end
+/// them, and whoever stopped it learns whether it did.
+#[test]
+fn stop_lets_the_agent_end_commands_outside_its_group() {
+    let run = |name: &str, on_term: &str| {
+        let marker = std::env::temp_dir().join(format!("atur-{name}-{}", std::process::id()));
+        // `set -m` gives the background command its own group.
+        let script = format!(
+            "set -m; sleep 300 & trap '{on_term}' TERM; echo $! > {}; while :; do sleep 0.05; done",
+            marker.display()
+        );
+        let (run, events) = AgentRun::start(&sh_agent(&script)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            let pid = std::fs::read_to_string(&marker).unwrap_or_default();
+            if pid.ends_with('\n') {
+                break pid.trim().to_owned();
+            }
+            assert!(Instant::now() < deadline, "the agent wrote no PID");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _ = std::fs::remove_file(&marker);
+        assert!(run.stop_and_wait(Duration::from_secs(8)));
+        until_exit(&events);
+        let kill = |signal: &str| {
+            let sent = std::process::Command::new("kill")
+                .args([signal, &pid])
+                .stderr(std::process::Stdio::null())
+                .status();
+            sent.unwrap().success()
+        };
+        let survived = kill("-0");
+        kill("-9");
+        (run.stopped_cleanly(), survived)
+    };
+    assert_eq!(run("obeys", "kill -9 $!; exit 143"), (true, false));
+    // One that ignores the request is killed, and says so.
+    assert_eq!(run("ignores", ""), (false, true));
+}

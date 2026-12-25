@@ -343,14 +343,13 @@ pub fn codex_models(result: &Value) -> Vec<ModelInfo> {
                 label: entry["displayName"].as_str().unwrap_or(id).to_owned(),
                 efforts: entry["supportedReasoningEfforts"]
                     .as_array()
-                    .map(|efforts| {
+                    .map_or_default(|efforts| {
                         efforts
                             .iter()
                             .filter_map(|effort| effort["reasoningEffort"].as_str())
                             .map(str::to_owned)
                             .collect()
-                    })
-                    .unwrap_or_default(),
+                    }),
                 default_effort: entry["defaultReasoningEffort"].as_str().map(str::to_owned),
                 default: entry["isDefault"] == true,
                 fast: false,
@@ -361,16 +360,13 @@ pub fn codex_models(result: &Value) -> Vec<ModelInfo> {
 }
 
 fn strings(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+    value.as_array().map_or_default(|items| {
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
 }
 
 #[cfg(test)]

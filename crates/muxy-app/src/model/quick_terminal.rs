@@ -33,6 +33,8 @@ pub(crate) struct QuickTerminalRuntime {
     _system: Task<()>,
     _observers: Option<platform::SystemObservers>,
     pub(crate) closing: Option<(TabId, PaneId)>,
+    /// GPUI opens windows asynchronously; whether the panel being opened should show.
+    opening: Option<bool>,
 }
 
 impl QuickTerminalRuntime {
@@ -114,6 +116,7 @@ impl QuickTerminalRuntime {
             _system: system_task,
             _observers: observers,
             closing: None,
+            opening: None,
         }
     }
 }
@@ -199,6 +202,11 @@ impl AppModel {
             self.hide_quick_terminal(true, cx);
             return;
         }
+        // Pressed again before its window opened.
+        if self.quick.opening == Some(true) {
+            self.quick.opening = Some(false);
+            return;
+        }
         if !self.require(Feature::QuickTerminal, cx) {
             return;
         }
@@ -225,6 +233,10 @@ impl AppModel {
             self.connect(cx);
         }
         if self.quick.panel.is_none() {
+            if self.quick.opening.is_some() {
+                self.quick.opening = Some(true);
+                return Ok(());
+            }
             let model = self.quick_view_model();
             let owner = cx.weak_entity();
             let options = WindowOptions {
@@ -246,22 +258,52 @@ impl AppModel {
                 window_background: model.appearance.background,
                 ..crate::window_options()
             };
-            let panel = cx
-                .open_window(options, |window, cx| {
-                    window.set_window_title(&tr!("Atur Quick Terminal"));
-                    let closing_owner = owner.clone();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        let owner = closing_owner.clone();
-                        cx.defer(move |cx| {
-                            let _ = owner.update(cx, AppModel::request_close_quick_terminal);
-                        });
-                        false
+            self.quick.opening = Some(true);
+            let open = cx.open_window(options, move |window, cx| {
+                window.set_window_title(&tr!("Atur Quick Terminal"));
+                let closing_owner = owner.clone();
+                window.on_window_should_close(cx, move |_, cx| {
+                    let owner = closing_owner.clone();
+                    cx.defer(move |cx| {
+                        let _ = owner.update(cx, AppModel::request_close_quick_terminal);
                     });
-                    cx.new(|cx| QuickTerminalView::new(owner, model, window, cx))
-                })
-                .map_err(|error| error.to_string())?;
-            self.quick.panel = Some(panel);
+                    false
+                });
+                cx.new(|cx| QuickTerminalView::new(owner, model, window, cx))
+            });
+            cx.spawn(async move |model, cx| {
+                let opened = open.await;
+                let panel = opened.as_ref().ok().copied();
+                let updated = model.update(cx, |model, cx| {
+                    // Asked for, and still allowed now that the window is there.
+                    let show = model.quick.opening.take() == Some(true)
+                        && model.quitting == Quitting::Idle
+                        && model.settings.quick_terminal.enabled
+                        && !model.quick.recording;
+                    match opened {
+                        Ok(panel) => {
+                            model.quick.panel = Some(panel);
+                            if show && let Err(error) = model.present_quick_terminal(cx) {
+                                model.fail(error, cx);
+                            }
+                        }
+                        Err(error) if show => model.fail(error.to_string(), cx),
+                        Err(_) => {}
+                    }
+                });
+                if updated.is_err()
+                    && let Some(panel) = panel
+                {
+                    let _ = panel.update(cx, |_, window, _| window.remove_window());
+                }
+            })
+            .detach();
+            return Ok(());
         }
+        self.present_quick_terminal(cx)
+    }
+
+    fn present_quick_terminal(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(panel) = self.quick.panel else {
             return Err(tr!("Quick Terminal panel unavailable").to_string());
         };
@@ -292,6 +334,9 @@ impl AppModel {
     }
 
     pub(crate) fn hide_quick_terminal(&mut self, restore_focus: bool, cx: &mut Context<Self>) {
+        if self.quick.opening.is_some() {
+            self.quick.opening = Some(false);
+        }
         self.quick.visible = false;
         self.quick.closing = None;
         let Some(panel) = self.quick.panel else {

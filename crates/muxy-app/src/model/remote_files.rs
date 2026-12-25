@@ -506,7 +506,7 @@ impl AppModel {
             .spawn(async move { files.resolve(&text, &context.directory) });
         cx.spawn(async move |_, cx| {
             let target = resolved.await;
-            let _ = view.update(cx, |pane, cx| pane.link_resolved(&candidate, target, cx));
+            let () = view.update(cx, |pane, cx| pane.link_resolved(&candidate, target, cx));
         })
         .detach();
     }
@@ -609,7 +609,7 @@ mod tests {
         assert!(upload_for(None, &names).is_none());
 
         let image = gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
+            gpui::ImageFormat::PNG,
             b"\x89PNG".to_vec(),
         ));
         assert!(matches!(

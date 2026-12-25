@@ -255,16 +255,18 @@ impl AppModel {
         }
     }
 
-    pub(crate) fn cached_sidebar(&self) -> gpui::AnyView {
-        gpui::AnyView::from(self.sidebar_view.clone()).cached(
-            div()
-                .w(px(self.sidebar_width()))
-                .h_full()
-                .min_h(px(0.0))
-                .flex_none()
-                .style()
-                .clone(),
-        )
+    pub(crate) fn cached_sidebar(&self) -> AnyElement {
+        gpui::AnyView::from(self.sidebar_view.clone())
+            .cached(
+                div()
+                    .w(px(self.sidebar_width()))
+                    .h_full()
+                    .min_h(px(0.0))
+                    .flex_none()
+                    .style()
+                    .clone(),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn sidebar_width(&self) -> f32 {

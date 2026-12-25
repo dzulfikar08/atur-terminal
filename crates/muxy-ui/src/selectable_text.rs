@@ -12,15 +12,18 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FocusHandle, GlobalElementId,
-    HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
-    StyledText, TextLayout, Window, fill, point, size,
+    HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText,
+    TextLayout, Window, fill, point, size,
 };
 
 use crate::text_input::word_range_at;
 
 /// Called after the selection changed, so the view draws it again.
 type Changed = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Called with the target of a link that was clicked.
+type Open = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
 /// Where a block stands among the others: its key read as dotted numbers
 /// (a part that is no number sorts last), then the key itself.
@@ -62,6 +65,9 @@ struct Block {
     /// Copied before the text when the block is covered from its start,
     /// such as the marker of a list item.
     prefix: SharedString,
+    /// Copied instead of a line break when the block follows another, such
+    /// as the tab between two cells of a table.
+    join: Option<&'static str>,
     geometry: Option<Geometry>,
     /// The paint pass that drew it.
     frame: u64,
@@ -130,9 +136,23 @@ impl State {
     }
 }
 
+/// The pointer's business with links, which outlives any one selection.
+#[derive(Default)]
+struct Pointer {
+    /// The link under the pointer: its block and target.
+    hovered: Option<(SharedString, SharedString)>,
+    /// The hovered link's block was painted since last asked.
+    seen: bool,
+    /// A single press on a link: its block, target and place.
+    pressed: Option<(SharedString, SharedString, Point<Pixels>)>,
+}
+
+/// How far the pointer may move between press and release for a click.
+const CLICK_SLOP: f32 = 4.0;
+
 /// What is selected, shared by the blocks of one view.
 #[derive(Clone, Default)]
-pub struct Selection(Rc<RefCell<State>>);
+pub struct Selection(Rc<RefCell<State>>, Rc<RefCell<Pointer>>);
 
 impl std::fmt::Debug for Selection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -160,10 +180,21 @@ enum Target {
 }
 
 /// The block a pointer at height `y` belongs to, among blocks laid out top
-/// to bottom: the one whose rows it is on, else the nearer of the two it is
+/// to bottom, side by side blocks (the cells of a table row) left to right:
+/// the one whose rows it is on, the rightmost starting left of it, else the nearer of the two it is
 /// between, the first above all of them, the last below all of them.
-fn pick(bounds: &[Bounds<Pixels>], y: Pixels) -> Option<(usize, Edge)> {
+fn pick(bounds: &[Bounds<Pixels>], position: Point<Pixels>) -> Option<(usize, Edge)> {
     let (first, last) = (bounds.first()?, bounds.last()?);
+    let y = position.y;
+    let on_rows = |block: &&(usize, &Bounds<Pixels>)| y >= block.1.top() && y < block.1.bottom();
+    let numbered: Vec<_> = bounds.iter().enumerate().collect();
+    let mut beside = numbered.iter().filter(on_rows).peekable();
+    if let Some(&&(leftmost, _)) = beside.peek() {
+        let at = beside
+            .rfind(|(_, block)| block.left() <= position.x)
+            .map_or(leftmost, |&(at, _)| at);
+        return Some((at, Edge::Inside));
+    }
     if y < first.top() {
         return Some((0, Edge::Before));
     }
@@ -171,9 +202,6 @@ fn pick(bounds: &[Bounds<Pixels>], y: Pixels) -> Option<(usize, Edge)> {
         return Some((bounds.len() - 1, Edge::After));
     }
     for (at, block) in bounds.iter().enumerate() {
-        if y >= block.top() && y < block.bottom() {
-            return Some((at, Edge::Inside));
-        }
         if let Some(next) = bounds.get(at + 1)
             && y >= block.bottom()
             && y < next.top()
@@ -210,6 +238,7 @@ impl Selection {
                 key: key.clone(),
                 text: text.clone(),
                 prefix: SharedString::default(),
+                join: None,
                 geometry: None,
                 frame,
             },
@@ -230,7 +259,7 @@ impl Selection {
     /// it needs. Nothing happens while nothing is selected. Whether the
     /// selection was dropped because a block it covers shows other text now.
     pub fn add(&self, key: &SharedString, text: &SharedString) -> bool {
-        self.register(key, text, &SharedString::default(), None)
+        self.register(key, text, &SharedString::default(), None, None)
     }
 
     fn register(
@@ -238,6 +267,7 @@ impl Selection {
         key: &SharedString,
         text: &SharedString,
         prefix: &SharedString,
+        join: Option<&'static str>,
         geometry: Option<Geometry>,
     ) -> bool {
         let order = Order::of(key);
@@ -291,11 +321,13 @@ impl Selection {
             key: key.clone(),
             text: text.clone(),
             prefix: prefix.clone(),
+            join,
             geometry: None,
             frame,
         });
         block.text = text.clone();
         block.prefix = prefix.clone();
+        block.join = join;
         if geometry.is_some() {
             block.geometry = geometry;
             block.frame = frame;
@@ -358,7 +390,7 @@ impl Selection {
             return None;
         }
         let bounds: Vec<_> = live.iter().map(|(_, geometry)| geometry.bounds).collect();
-        let (at, edge) = pick(&bounds, position.y)?;
+        let (at, edge) = pick(&bounds, position)?;
         let (block, geometry) = live[at];
         Some(match edge {
             Edge::Inside => Target::Inside(block.key.clone(), geometry.layout.clone()),
@@ -373,6 +405,59 @@ impl Selection {
         let state = self.0.borrow();
         let block = state.blocks.get(&Order::of(key))?;
         Some(block.geometry.as_ref()?.bounds)
+    }
+
+    /// The target of the link under the pointer.
+    pub fn hovered_link(&self) -> Option<SharedString> {
+        self.1
+            .borrow()
+            .hovered
+            .as_ref()
+            .map(|(_, target)| target.clone())
+    }
+
+    /// Forgets the hovered link when its block was not painted since the
+    /// last call: the block is gone and no pointer move will say so. Call it
+    /// once a pass, after the blocks are painted. Whether it forgot one.
+    pub fn drop_unseen_link(&self) -> bool {
+        let seen = std::mem::take(&mut self.1.borrow_mut().seen);
+        !seen && self.unhover()
+    }
+
+    fn painted(&self, key: &SharedString) {
+        let mut pointer = self.1.borrow_mut();
+        if pointer
+            .hovered
+            .as_ref()
+            .is_some_and(|(known, _)| known == key)
+        {
+            pointer.seen = true;
+        }
+    }
+
+    /// Forgets the hovered link. Whether there was one.
+    pub fn unhover(&self) -> bool {
+        self.1.borrow_mut().hovered.take().is_some()
+    }
+
+    /// Records the link of `key`'s block under the pointer, or none.
+    /// Whether it changed.
+    fn hover(&self, key: &SharedString, target: Option<&SharedString>) -> bool {
+        let mut pointer = self.1.borrow_mut();
+        match (target, &pointer.hovered) {
+            (Some(target), Some((known_key, known))) if known_key == key && known == target => {
+                false
+            }
+            (Some(target), _) => {
+                pointer.hovered = Some((key.clone(), target.clone()));
+                true
+            }
+            (None, Some((known_key, _))) if known_key == key => {
+                pointer.hovered = None;
+                true
+            }
+            (None, _) => false,
+        }
     }
 
     /// Drops the selection.
@@ -450,7 +535,8 @@ impl Selection {
             let Some(text) = block.text.get(from..to.max(from)) else {
                 continue;
             };
-            if text.trim().is_empty() {
+            // An empty table cell still keeps its place among the others.
+            if text.trim().is_empty() && block.join.is_none() {
                 continue;
             }
             let prefix = if several && from == 0 {
@@ -459,10 +545,10 @@ impl Selection {
                 ""
             };
             if let Some(previous) = previous {
-                joined.push_str(if adjacent(previous, order) {
-                    "\n"
-                } else {
-                    "\n\n"
+                joined.push_str(match block.join {
+                    Some(join) => join,
+                    None if adjacent(previous, order) => "\n",
+                    None => "\n\n",
                 });
             }
             joined.push_str(prefix);
@@ -530,6 +616,22 @@ fn adjacent(previous: &Order, next: &Order) -> bool {
     rest_a == rest_b && *last_a != u64::MAX && last_a.checked_add(1) == Some(*last_b)
 }
 
+/// The target of the link whose text is at `position`.
+fn link_at<'a>(
+    links: &'a [(Range<usize>, SharedString)],
+    layout: &TextLayout,
+    position: Point<Pixels>,
+) -> Option<&'a SharedString> {
+    if links.is_empty() {
+        return None;
+    }
+    let at = layout.index_for_position(position).ok()?;
+    links
+        .iter()
+        .find(|(range, _)| range.contains(&at))
+        .map(|(_, target)| target)
+}
+
 /// `offset` moved back to the nearest character boundary inside `text`.
 fn floor_boundary(text: &str, offset: usize) -> usize {
     let mut offset = offset.min(text.len());
@@ -574,6 +676,7 @@ pub struct Selector {
     color: Hsla,
     focus: Option<FocusHandle>,
     changed: Changed,
+    open: Option<Open>,
 }
 
 impl std::fmt::Debug for Selector {
@@ -599,7 +702,19 @@ impl Selector {
             color,
             focus,
             changed: Rc::new(changed),
+            open: None,
         }
+    }
+
+    /// `open` runs when a link of a block is clicked: pressed and released
+    /// in place, so a drag that starts on a link still selects.
+    #[must_use]
+    pub fn on_link(
+        mut self,
+        open: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.open = Some(Rc::new(open));
+        self
     }
 
     /// A selectable block. `key` names it among the view's blocks.
@@ -615,6 +730,8 @@ impl Selector {
             text: StyledText::new(plain.clone()).with_highlights(highlights),
             plain,
             prefix: SharedString::default(),
+            join: None,
+            links: Rc::default(),
             selector: self.clone(),
         }
     }
@@ -632,6 +749,8 @@ pub struct SelectableText {
     /// What copying puts before this block's text when it is copied with
     /// other blocks: the marker of a list item.
     prefix: SharedString,
+    join: Option<&'static str>,
+    links: Rc<[(Range<usize>, SharedString)]>,
     text: StyledText,
     selector: Selector,
 }
@@ -653,12 +772,32 @@ impl SelectableText {
         self.prefix = prefix.into();
         self
     }
-}
 
-impl IntoElement for SelectableText {
-    type Element = Self;
+    /// What copying puts between this block and the one before it, instead
+    /// of a line break.
+    #[must_use]
+    pub fn copy_join(mut self, join: &'static str) -> Self {
+        self.join = Some(join);
+        self
+    }
 
-    fn into_element(self) -> Self::Element {
+    /// Stretches of the text drawn in another font family, such as inline
+    /// code in the monospace one. Sorted, without overlaps, on character
+    /// boundaries. Selection, copying and links go by byte offsets, which
+    /// the family doesn't change.
+    #[must_use]
+    pub fn font_families(mut self, families: Vec<(Range<usize>, SharedString)>) -> Self {
+        if !families.is_empty() {
+            self.text = std::mem::replace(&mut self.text, StyledText::new(""))
+                .with_font_family_overrides(families);
+        }
+        self
+    }
+
+    /// Stretches of the text that are links, each with what it points at.
+    #[must_use]
+    pub fn links(mut self, links: Vec<(Range<usize>, SharedString)>) -> Self {
+        self.links = links.into();
         self
     }
 }
@@ -714,6 +853,7 @@ impl Element for SelectableText {
             &self.key,
             &self.plain,
             &self.prefix,
+            self.join,
             Some(Geometry {
                 bounds,
                 layout: layout.clone(),
@@ -726,7 +866,18 @@ impl Element for SelectableText {
         }
         self.text
             .paint(id, inspector_id, bounds, state, &mut (), window, cx);
-        window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        let on_link = hitbox.is_hovered(window)
+            && link_at(&self.links, &layout, window.mouse_position()).is_some();
+        let cursor = if on_link {
+            CursorStyle::PointingHand
+        } else {
+            CursorStyle::IBeam
+        };
+        window.set_cursor_style(cursor, hitbox);
+        if !self.links.is_empty() {
+            self.selector.selection.painted(&self.key);
+            self.listen_links(&layout, hitbox.clone(), window);
+        }
         self.listen(&layout, hitbox.clone(), window);
     }
 }
@@ -757,6 +908,67 @@ impl SelectableText {
         }
     }
 
+    /// Hovering and clicking the block's links.
+    fn listen_links(&self, layout: &TextLayout, hitbox: Hitbox, window: &mut Window) {
+        let selection = self.selector.selection.clone();
+        let (key, links, text_layout) = (self.key.clone(), self.links.clone(), layout.clone());
+        let press = hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+            if phase != DispatchPhase::Bubble || !press.is_hovered(window) {
+                return;
+            }
+            let target = (event.button == MouseButton::Left && event.click_count == 1)
+                .then(|| link_at(&links, &text_layout, event.position))
+                .flatten();
+            selection.1.borrow_mut().pressed =
+                target.map(|target| (key.clone(), target.clone(), event.position));
+        });
+
+        let selector = self.selector.clone();
+        let (key, links, text_layout) = (self.key.clone(), self.links.clone(), layout.clone());
+        let over = hitbox.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            let target = over
+                .is_hovered(window)
+                .then(|| link_at(&links, &text_layout, event.position))
+                .flatten();
+            if selector.selection.hover(&key, target) {
+                (selector.changed)(window, cx);
+            }
+        });
+
+        let selector = self.selector.clone();
+        let (key, links, text_layout) = (self.key.clone(), self.links.clone(), layout.clone());
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                return;
+            }
+            let pressed = {
+                let mut pointer = selector.selection.1.borrow_mut();
+                if pointer.pressed.as_ref().is_none_or(|press| press.0 != key) {
+                    return;
+                }
+                pointer.pressed.take()
+            };
+            let Some((_, target, from)) = pressed else {
+                return;
+            };
+            let slop = gpui::px(CLICK_SLOP);
+            let still = (event.position.x - from.x).abs() <= slop
+                && (event.position.y - from.y).abs() <= slop;
+            if still
+                && hitbox.is_hovered(window)
+                && link_at(&links, &text_layout, event.position) == Some(&target)
+                && let Some(open) = &selector.open
+            {
+                open(&target, window, cx);
+            }
+        });
+    }
+
     /// The mouse handlers of this block: press, drag and release.
     fn listen(&self, layout: &TextLayout, hitbox: Hitbox, window: &mut Window) {
         let offset_at = |layout: &TextLayout, position: Point<Pixels>| {
@@ -779,7 +991,7 @@ impl SelectableText {
                 .selection
                 .begin(&key, &plain, offset, event.click_count);
             if let Some(focus) = &selector.focus {
-                focus.focus(window);
+                focus.focus(window, cx);
             }
             (selector.changed)(window, cx);
         });
@@ -994,8 +1206,8 @@ mod tests {
         let selection = Selection::default();
         let (para, item, item2) = (key("1.0.0"), key("1.0.1"), key("1.0.2"));
         selection.begin(&para, &SharedString::from("Intro"), 0, 1);
-        selection.register(&item, &SharedString::from("alpha"), &key("- "), None);
-        selection.register(&item2, &SharedString::from("beta"), &key("2. "), None);
+        selection.register(&item, &SharedString::from("alpha"), &key("- "), None, None);
+        selection.register(&item2, &SharedString::from("beta"), &key("2. "), None, None);
         assert!(selection.extend(&item2, 2));
         assert_eq!(
             selection.selected().as_deref(),
@@ -1003,7 +1215,7 @@ mod tests {
         );
         // A selection that starts inside an item leaves its marker out.
         selection.begin(&item, &SharedString::from("alpha"), 2, 1);
-        selection.register(&item2, &SharedString::from("beta"), &key("2. "), None);
+        selection.register(&item2, &SharedString::from("beta"), &key("2. "), None, None);
         assert!(selection.extend(&item2, 4));
         assert_eq!(selection.selected().as_deref(), Some("pha\n2. beta"));
         // Inside one block there is no marker.
@@ -1077,14 +1289,14 @@ mod tests {
             )
         };
         let blocks = [block(10.0, 20.0), block(40.0, 20.0), block(80.0, 20.0)];
-        let at = |y: f32| pick(&blocks, gpui::px(y));
+        let at = |y: f32| pick(&blocks, point(gpui::px(0.0), gpui::px(y)));
         assert_eq!(at(0.0), Some((0, Edge::Before)), "above all");
         assert_eq!(at(15.0), Some((0, Edge::Inside)));
         assert_eq!(at(34.0), Some((0, Edge::After)), "gap, nearer the first");
         assert_eq!(at(36.0), Some((1, Edge::Before)), "gap, nearer the second");
         assert_eq!(at(59.9), Some((1, Edge::Inside)));
         assert_eq!(at(120.0), Some((2, Edge::After)), "below all");
-        assert_eq!(pick(&[], gpui::px(5.0)), None);
+        assert_eq!(pick(&[], point(gpui::px(0.0), gpui::px(5.0))), None);
     }
 
     #[test]
@@ -1123,6 +1335,7 @@ mod tests {
             &key(name),
             &SharedString::from(name.to_owned()),
             &SharedString::default(),
+            None,
             Some(geometry(top)),
         );
     }

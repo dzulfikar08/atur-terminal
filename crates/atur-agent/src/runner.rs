@@ -11,6 +11,9 @@
 //! the agent is unreaped, for the same reason. Commands that leave the group
 //! on purpose (`setsid`) are out of reach; if one keeps the agent's output
 //! open, the watcher ends the run after a grace period instead of the reader.
+//! Claude Code gives each background command a group of its own, so only the
+//! CLI itself can end those: `stop` asks it to with SIGTERM and kills the
+//! group only when that takes too long.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
@@ -22,7 +25,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
+};
 use serde_json::Value;
 
 use crate::{
@@ -30,8 +35,11 @@ use crate::{
     adapter_for,
 };
 
-/// How long an agent gets to exit after its input closes before its process
-/// group is killed.
+/// How long an agent gets to exit after SIGTERM before its process group is
+/// killed. Claude Code takes 0.1 s, and 1.6 s with a background command that
+/// ignores the signal.
+const STOP_GRACE: Duration = Duration::from_secs(3);
+/// How long the output may stay open after the agent exited.
 const GRACE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(50);
 
@@ -72,20 +80,56 @@ fn broken_pipe() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "the agent has stopped")
 }
 
+/// How far stopping the agent went.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Stopping {
+    No,
+    Asked,
+    Killed,
+}
+
 /// The agent's process, and whether it was reaped (its PID released).
 struct Proc {
     child: Child,
     group: Option<Pid>,
     reaped: bool,
+    stopping: Stopping,
+    /// It exited by itself after it was asked to.
+    clean: bool,
 }
 
 impl Proc {
     /// Kills the agent and its group, unless the PID was already released.
     fn kill(&mut self) {
         if !self.reaped {
+            self.stopping = Stopping::Killed;
             kill_group(self.group);
             let _ = self.child.kill();
         }
+    }
+
+    /// Asks the agent to exit, unless the PID was already released.
+    fn terminate(&mut self) {
+        if !self.reaped
+            && let Some(pid) = self.group
+        {
+            // One that exited just before did so by itself.
+            let exited = waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
+            );
+            if matches!(exited, Ok(None)) {
+                self.stopping = Stopping::Asked;
+            }
+            let _ = kill_process(pid, Signal::TERM);
+        }
+    }
+
+    fn exited(&mut self, status: Option<std::process::ExitStatus>) -> Option<i32> {
+        let code = status.and_then(|status| status.code());
+        self.reaped = true;
+        self.clean = self.stopping == Stopping::Asked && code.is_some();
+        code
     }
 }
 
@@ -146,6 +190,8 @@ impl AgentRun {
                 child,
                 group,
                 reaped: false,
+                stopping: Stopping::No,
+                clean: false,
             })),
             stopped: AtomicBool::new(false),
         };
@@ -238,6 +284,23 @@ impl AgentRun {
         self.act(|adapter| adapter.answer(approval, decision))
     }
 
+    /// Changes the running agent's settings ([`Adapter::configure`]); whether
+    /// it took all of them.
+    pub fn configure(&self, spec: &AgentSpec) -> io::Result<bool> {
+        let mut all = false;
+        self.act(|adapter| {
+            let (step, took) = adapter.configure(spec);
+            all = took;
+            step
+        })?;
+        Ok(all)
+    }
+
+    /// Lowers the running agent's access at once ([`Adapter::restrict`]).
+    pub fn restrict(&self, spec: &AgentSpec) -> io::Result<()> {
+        self.act(|adapter| adapter.restrict(spec))
+    }
+
     /// Answers a question the agent asked, or declines it with `None`.
     pub fn answer_question(
         &self,
@@ -247,19 +310,21 @@ impl AgentRun {
         self.act(|adapter| adapter.answer_question(question, answers))
     }
 
-    /// Closes the agent's input, which ends a well-behaved agent, and kills
-    /// its process group if it still runs after a short grace period. Returns
-    /// at once; [`ThreadEvent::Exited`] reports the end.
+    /// Closes the agent's input and asks it to exit with SIGTERM, on which it
+    /// ends what it runs in the background, and kills its process group if it
+    /// still runs after a short grace period. Returns at once;
+    /// [`ThreadEvent::Exited`] reports the end.
     pub fn stop(&self) {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return;
         }
         lock(&self.shared).writer = None;
+        lock(&self.proc).terminate();
         let proc = Arc::clone(&self.proc);
         let reaper = thread::Builder::new()
             .name("agent-stop".to_owned())
             .spawn(move || {
-                let deadline = Instant::now() + GRACE;
+                let deadline = Instant::now() + STOP_GRACE;
                 while Instant::now() < deadline && !lock(&proc).reaped {
                     thread::sleep(POLL);
                 }
@@ -285,6 +350,21 @@ impl AgentRun {
             }
             thread::sleep(POLL);
         }
+    }
+}
+
+impl AgentRun {
+    /// Calls `look` with the agent's PID, which is its own until this
+    /// returns; `None` when it ended.
+    pub fn with_pid<T>(&self, look: impl FnOnce(u32) -> T) -> Option<T> {
+        let proc = lock(&self.proc);
+        (!proc.reaped).then(|| look(proc.child.id()))
+    }
+
+    /// Whether the agent exited by itself after [`Self::stop`]. Otherwise,
+    /// killed or crashed, what it ran in the background may go on.
+    pub fn stopped_cleanly(&self) -> bool {
+        lock(&self.proc).clean
     }
 }
 
@@ -324,9 +404,8 @@ fn watch_exit(proc: &Mutex<Proc>, shared: &Mutex<Shared>, exit: &Sender<Option<i
     let code = if exited_unreaped {
         let mut guard = lock(proc);
         kill_group(guard.group);
-        let code = guard.child.wait().ok().and_then(|status| status.code());
-        guard.reaped = true;
-        code
+        let status = guard.child.wait().ok();
+        guard.exited(status)
     } else {
         // Without `waitid` the group can't be killed safely after the exit:
         // poll, holding the lock only briefly so `stop` can still kill.
@@ -335,8 +414,7 @@ fn watch_exit(proc: &Mutex<Proc>, shared: &Mutex<Shared>, exit: &Sender<Option<i
             match guard.child.try_wait() {
                 Ok(None) => {}
                 result => {
-                    guard.reaped = true;
-                    break result.ok().flatten().and_then(|status| status.code());
+                    break guard.exited(result.ok().flatten());
                 }
             }
             drop(guard);

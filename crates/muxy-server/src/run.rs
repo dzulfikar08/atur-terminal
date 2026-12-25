@@ -258,6 +258,10 @@ pub(crate) fn run(args: &Args) -> io::Result<()> {
     remote.attach(&registry);
     let retention = retention::Retention::start(Arc::clone(&registry))?;
     registry.resume_remote_access();
+    registry.offer_agent_tools(&args.socket);
+    registry.resume_delegated_threads();
+    registry.watch_pull_requests();
+    registry.end_orphaned_agents();
     let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let requested_stop = Arc::clone(&stopping);
     let requested_socket = Arc::clone(&socket);

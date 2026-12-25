@@ -509,7 +509,8 @@ fn write_jobs(directory: &Path, queue: &Queue, wake: &Receiver<()>) {
 }
 
 fn lock_directory(directory: &File) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    // The server before this one holds it until its agents ended.
+    let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         match directory.try_lock().map_err(io::Error::from) {
             Err(error)

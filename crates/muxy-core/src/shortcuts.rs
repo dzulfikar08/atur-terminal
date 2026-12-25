@@ -223,6 +223,7 @@ pub enum ShortcutId {
     ThreadCompletionDismiss,
     ImportThreads,
     ImportAllThreads,
+    ImportScheduledTasks,
     ThreadCopySelection,
     ThreadClearSelection,
     ThreadToggleDiffPanel,
@@ -1512,6 +1513,12 @@ pub const ALL: &[Shortcut] = &[
     },
     Shortcut {
         id: "import_all_threads",
+        keys: &[],
+        contexts: &[None],
+        key_contexts: &[],
+    },
+    Shortcut {
+        id: "import_scheduled_tasks",
         keys: &[],
         contexts: &[None],
         key_contexts: &[],

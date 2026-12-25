@@ -143,7 +143,9 @@ pub(super) fn log(repository: &Path, max_count: u32, skip: u32) -> Result<Vec<Gi
         });
     }
     fields
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .map(|parts| {
             let hash = text(parts[0])?;
             Ok(GitCommit {

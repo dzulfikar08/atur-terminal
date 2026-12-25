@@ -7,8 +7,9 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
-use muxy_ui::components::ButtonInteraction as _;
+use muxy_ui::components::{ButtonInteraction as _, IconGlyph};
 use muxy_ui::controls::{self, Style};
+use muxy_ui::icon::Icon;
 use muxy_ui::tr;
 
 use super::{AutomationsView, Screen, form};
@@ -24,7 +25,7 @@ fn now_ms() -> i64 {
 }
 
 /// "5m ago" for a past time, "in 3h" for a coming one.
-pub(super) fn when(at: i64) -> String {
+pub(in crate::views) fn when(at: i64) -> String {
     let difference = at - now_ms();
     let span = ago(difference.unsigned_abs());
     if difference > 0 {
@@ -66,7 +67,7 @@ fn source_text(source: &str) -> String {
         "schedule" => tr!("Schedule"),
         "webhook" => tr!("Webhook"),
         "issue" => tr!("Issue"),
-        "manual" => tr!("Run now"),
+        "manual" => tr!("Started by hand"),
         other => return other.to_owned(),
     }
     .to_string()
@@ -333,13 +334,18 @@ impl AutomationsView {
             .when(!self.loaded, |column| {
                 column.child(muted(self, tr!("Loading…")))
             })
-            .when(self.loaded && rows.is_empty(), |column| {
-                column.child(muted(self, tr!("No automations yet.")))
-            })
+            // Not while the list couldn't be read: that isn't "none".
+            .when(
+                self.loaded
+                    && rows.is_empty()
+                    && !self.notice.as_ref().is_some_and(|notice| notice.error),
+                |column| column.child(muted(self, tr!("No automations yet."))),
+            )
             .children(rows)
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_lines, reason = "The row, top to bottom")]
     fn row(&self, automation: &Automation, cx: &mut Context<Self>) -> AnyElement {
         let style = Style {
             theme: &self.theme,
@@ -352,15 +358,25 @@ impl AutomationsView {
             automation.trigger_summary(),
             self.machine_name(&automation.machine),
         ];
-        if let Some(run) = &automation.last_run {
-            facts.push(
+        // A failed or missed last run gets a line of its own, flagged and
+        // never cut; any other is one more fact.
+        let last = automation.last_run.as_ref().map(|run| {
+            (
                 tr!(
                     "Last: %@ %@",
                     &status_text(&run.status),
                     &when(run.created_at)
                 )
                 .to_string(),
-            );
+                matches!(run.status.as_str(), "failed" | "missed"),
+            )
+        });
+        let flagged = last
+            .as_ref()
+            .filter(|(_, bad)| *bad)
+            .map(|(text, _)| text.clone());
+        if let Some((text, false)) = &last {
+            facts.push(text.clone());
         }
         if let (true, Some(next)) = (automation.enabled, automation.next_run_at) {
             facts.push(tr!("Next %@", &when(next)).to_string());
@@ -396,7 +412,32 @@ impl AutomationsView {
                             .font_weight(FontWeight::MEDIUM)
                             .child(SharedString::from(automation.name.clone())),
                     )
-                    .child(muted(self, SharedString::from(facts.join(" · "))).truncate()),
+                    .child(muted(self, SharedString::from(facts.join(" · "))).truncate())
+                    .children(flagged.map(|text| {
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(metrics.spacing2())
+                            .text_size(metrics.font_footnote())
+                            .text_color(theme.danger)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .pt(metrics.scaled(1.0))
+                                    .child(IconGlyph::new(
+                                        Icon::CircleX,
+                                        metrics.icon_xs(),
+                                        theme.danger,
+                                    )),
+                            )
+                            .child(div().min_w(px(0.0)).child(SharedString::from(text)))
+                    }))
+                    .children(
+                        self.from_t3
+                            .get(&automation.id)
+                            .and_then(|entry| entry.warning_for(automation))
+                            .map(|warning| muted(self, warning).text_color(theme.warning)),
+                    ),
             )
             .child(controls::toggle(
                 style,
@@ -446,10 +487,54 @@ impl AutomationsView {
                     .font_weight(FontWeight::MEDIUM)
                     .child(SharedString::from(automation.name.clone())),
             )
+            .children(self.bridge_warning(automation))
+            .children(self.t3_notes(automation))
             .child(self.detail_actions(automation, cx))
             .child(self.facts(automation, cx))
             .child(self.runs_list(automation, cx))
             .into_any_element()
+    }
+
+    /// What an imported automation does differently from its task, right by
+    /// its on/off button.
+    fn t3_notes(&self, automation: &Automation) -> Option<gpui::Div> {
+        let entry = self.from_t3.get(&automation.id)?;
+        let mut notes = div().flex().flex_col().gap(self.metrics.spacing2());
+        if !automation.enabled {
+            notes = notes.child(muted(
+                self,
+                tr!("Imported from T3 Code. Turn the task off there before turning this on, or it runs in both."),
+            ));
+        }
+        if let Some(warning) = entry.warning_for(automation) {
+            notes = notes.child(
+                muted(self, SharedString::from(warning))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.theme.warning),
+            );
+        }
+        for difference in &entry.differs {
+            notes = notes.child(muted(self, tr!("Differs: %@", difference)));
+        }
+        Some(notes)
+    }
+
+    /// Its runs need a newer bridge than the machine has.
+    fn bridge_warning(&self, automation: &Automation) -> Option<gpui::Div> {
+        let machine = self
+            .machines
+            .iter()
+            .find(|machine| machine.id == automation.machine)?;
+        (automation.worktree.is_object() && machine.no_worktrees).then(|| {
+            muted(
+                self,
+                tr!(
+                    "Runs will fail until atur-bridge on %@ is 0.5.0 or later with the Atur Terminal backend.",
+                    &machine.name
+                ),
+            )
+            .text_color(self.theme.warning)
+        })
     }
 
     fn back_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -502,6 +587,33 @@ impl AutomationsView {
                     cx.listener(|view, _, _, cx| view.cancel_delete(cx)),
                 ));
             return row.into_any_element();
+        }
+        if self.confirm_run.as_deref() == Some(automation.id.as_str()) {
+            let anyway = automation.id.clone();
+            return row
+                .child(muted(
+                    self,
+                    tr!("The last run may have started a thread. Check the machine's threads before running it again."),
+                )
+                .text_color(self.theme.warning))
+                .child(controls::button(
+                    style,
+                    "automation-run-anyway",
+                    &tr!("Run anyway"),
+                    idle,
+                    cx.listener(move |view, _, _, cx| view.run_now(&anyway, cx)),
+                ))
+                .child(controls::button(
+                    style,
+                    "automation-run-cancel",
+                    &tr!("Cancel"),
+                    true,
+                    cx.listener(|view, _, _, cx| {
+                        view.confirm_run = None;
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element();
         }
         row = row
             .child(controls::button(
@@ -584,6 +696,17 @@ impl AutomationsView {
             .child(fact(tr!("When"), automation.trigger_summary()))
             .child(fact(tr!("Machine"), self.machine_name(&automation.machine)))
             .child(fact(tr!("Goes to"), destination))
+            .when(automation.worktree.is_object(), |column| {
+                let base = automation.worktree["base_ref"]
+                    .as_str()
+                    .map_or_else(|| tr!("the default branch").to_string(), str::to_owned);
+                let text = if automation.worktree["from_origin"] == true {
+                    tr!("New each run, from %@ fetched from origin", &base)
+                } else {
+                    tr!("New each run, from %@", &base)
+                };
+                column.child(fact(tr!("Worktree"), text.to_string()))
+            })
             .child(fact(tr!("Agent"), agent))
             .child(fact(
                 tr!("Access"),
@@ -670,12 +793,24 @@ impl AutomationsView {
         );
         if let Some(detail) = &run.detail {
             line.push_str(" · ");
-            line.push_str(&excerpt(detail));
+            // Whole: the end may say not to run it again.
+            line.push_str(detail);
         }
         div()
             .flex()
             .items_center()
             .gap(metrics.spacing4())
+            .when(bad, |row| {
+                row.child(IconGlyph::new(
+                    if run.status == "failed" {
+                        Icon::CircleX
+                    } else {
+                        Icon::TriangleAlert
+                    },
+                    metrics.icon_xs(),
+                    theme.danger,
+                ))
+            })
             .child(
                 div()
                     .flex_1()

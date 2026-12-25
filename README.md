@@ -80,7 +80,7 @@ configured.
 
 ## Build from source
 
-Rust 1.92, Zig 0.15.2 and, on Linux, the packages listed in `.github/workflows/ci.yml`:
+Rust 1.100.1, Zig 0.15.2 and, on Linux, the packages listed in `.github/workflows/ci.yml`:
 
 ```bash
 cargo build --release -p muxy-app -p muxy-cli -p muxy-server

@@ -203,12 +203,8 @@ impl AppModel {
                 .agents
                 .get(&server)
                 .and_then(|agents| agents.iter().find(|option| option.provider == agent));
-            let models = option
-                .map(|option| option.models.clone())
-                .unwrap_or_default();
-            let commands = option
-                .map(|option| option.commands.clone())
-                .unwrap_or_default();
+            let models = option.map_or_default(|option| option.models.clone());
+            let commands = option.map_or_default(|option| option.commands.clone());
             let plan = option.is_some_and(|option| option.plan);
             let client = self
                 .threads
@@ -563,9 +559,8 @@ impl AppModel {
         cx.notify();
     }
 
-    /// Opens a file of a thread's folder the way a terminal's file link
-    /// opens: with the editor the settings choose, at `line` when it goes
-    /// there. Files of another computer's server can't be opened from here.
+    /// Opens a file a thread names with the editor the settings choose, at
+    /// `line` when it goes there, and never with the default application. Files of another computer's server can't be opened from here.
     fn open_thread_file(
         &mut self,
         pane: PaneId,
@@ -599,7 +594,7 @@ impl AppModel {
             line,
             column: None,
         });
-        self.open_target(pane, context, target, cx);
+        self.open_linked_target(context, target, cx);
     }
 
     fn thread_event(
@@ -615,6 +610,7 @@ impl AppModel {
                 self.open_handed_terminal(terminal, cx);
             }
             ThreadViewEvent::Forked(thread) => self.show_forked_thread(pane, thread, cx),
+            ThreadViewEvent::ShowThread(session) => self.show_related_thread(pane, *session, cx),
             ThreadViewEvent::OpenLink(url) => self.open_externally(url.clone(), None, cx),
             ThreadViewEvent::OpenFile { path, line } => {
                 self.open_thread_file(pane, path.clone(), *line, cx);
@@ -652,7 +648,7 @@ impl AppModel {
                     if let Some(view) = self.threads.views.get(&pane)
                         && !view.read(cx).field_focused(window, cx)
                     {
-                        view.read(cx).input_focus(cx).focus(window);
+                        view.read(cx).input_focus(cx).focus(window, cx);
                     }
                     self.focus_requested = false;
                 }
@@ -868,7 +864,7 @@ impl AppModel {
     }
 
     /// Focuses the active pane's composer, if the active pane is a thread.
-    pub(crate) fn focus_active_thread(&self, window: &mut Window, cx: &gpui::App) -> bool {
+    pub(crate) fn focus_active_thread(&self, window: &mut Window, cx: &mut gpui::App) -> bool {
         let Some(view) = self
             .active_pane()
             .and_then(|pane| self.threads.views.get(&pane))
@@ -877,7 +873,7 @@ impl AppModel {
         };
         let input = view.read(cx).input_focus(cx);
         if !input.contains_focused(window, cx) {
-            input.focus(window);
+            input.focus(window, cx);
         }
         true
     }
@@ -1122,7 +1118,7 @@ impl AppModel {
                 cx,
             )
         });
-        picker.focus_handle(cx).focus(window);
+        picker.focus_handle(cx).focus(window, cx);
         self.overlay_subscription =
             Some(cx.subscribe(&picker, |model, _, event, cx| match event {
                 PickerEvent::Confirmed(selection) => {

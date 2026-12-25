@@ -40,7 +40,7 @@ impl AppModel {
         }
         if let Some(view) = &self.composer.view {
             view.update(cx, crate::views::composer::Composer::toggle_voice);
-            view.focus_handle(cx).focus(window);
+            view.focus_handle(cx).focus(window, cx);
             return;
         }
         let target = self.active_pane().and_then(|pane| {
@@ -78,7 +78,7 @@ impl AppModel {
             VoiceEvent::Cancel => model.close_voice(cx),
             VoiceEvent::Finish(text) => model.finish_voice(text, cx),
         }));
-        view.focus_handle(cx).focus(window);
+        view.focus_handle(cx).focus(window, cx);
         self.voice.view = Some(view);
         self.voice.target = Some(target);
         self.focus_requested = false;

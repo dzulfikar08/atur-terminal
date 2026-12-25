@@ -5,6 +5,8 @@
 mod form;
 mod screens;
 
+pub(in crate::views) use screens::when;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,8 +17,10 @@ use muxy_ui::tr;
 
 use crate::cloud::account::{self, Account, Store};
 use crate::cloud::api::{self, Api, ApiError};
-use crate::cloud::automation::{Automation, Draft, Fields, Machine, Run};
+use crate::cloud::automation::{self, Automation, Draft, Features, Fields, Machine, Project, Run};
+use crate::cloud::save::{self, Saved};
 use crate::cloud::signin::{self, SignIn, SignInError};
+use crate::cloud::t3_import::{Entry, Ledger};
 use form::Form;
 
 /// What the window asks of the app.
@@ -60,8 +64,17 @@ pub(crate) struct AutomationsView {
     screen: Screen,
     automations: Vec<Automation>,
     machines: Vec<Machine>,
+    /// Each online machine's terminal projects.
+    projects: HashMap<String, Vec<Project>>,
+    /// What the cloud said it has when the list was last read.
+    features: Features,
+    /// An automation whose "Run now" waits to be confirmed.
+    confirm_run: Option<String>,
     loaded: bool,
     runs: HashMap<String, Vec<Run>>,
+    /// Automations made from T3 Code's scheduled tasks on this computer, by
+    /// id, with what they do differently.
+    from_t3: HashMap<String, Entry>,
     notice: Option<Notice>,
     /// Calls in flight that change something.
     working: usize,
@@ -124,8 +137,12 @@ impl AutomationsView {
             screen,
             automations: Vec::new(),
             machines: Vec::new(),
+            projects: HashMap::new(),
+            features: Features::default(),
+            confirm_run: None,
             loaded: false,
             runs: HashMap::new(),
+            from_t3: HashMap::new(),
             notice: None,
             working: 0,
             signing_in: None,
@@ -145,6 +162,7 @@ impl AutomationsView {
     /// back to the list, the list closes the window.
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
         self.confirm_delete = None;
+        self.confirm_run = None;
         self.secret = None;
         match self.screen {
             Screen::Form => {
@@ -219,6 +237,7 @@ impl AutomationsView {
     fn failed(&mut self, message: String, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.form {
             form.error = Some(message);
+            form.error_field = None;
         } else {
             self.say(message, true, cx);
         }
@@ -245,16 +264,30 @@ impl AutomationsView {
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         self.call(
             false,
-            |api| {
-                let automations = Automation::list_from_json(&api.automations()?);
+            move |api| {
+                let listed = api.automations()?;
+                let features = Features::from_list(&listed);
+                // Without them, only the projects can't be chosen.
+                let projects = api
+                    .threads()
+                    .map_or_default(|reply| Project::by_machine(&reply));
+                let automations = Automation::list_from_json(&listed);
                 // Without the names, machines show as their ids.
                 let machines = api
                     .machines()
-                    .map(|reply| Machine::list_from_json(&reply))
-                    .unwrap_or_default();
-                Ok((automations, machines))
+                    .map_or_default(|reply| Machine::list_from_json(&reply));
+                let from_t3: HashMap<String, Entry> = Ledger::default_location()
+                    .and_then(|ledger| ledger.load())
+                    .unwrap_or_default()
+                    .into_values()
+                    .map(|entry| (entry.automation.clone(), entry))
+                    .collect();
+                Ok((automations, machines, from_t3, projects, features))
             },
-            |view, (automations, machines), cx| {
+            |view, (automations, machines, from_t3, projects, features), cx| {
+                view.projects = projects;
+                view.features = features;
+                view.from_t3 = from_t3;
                 view.automations = automations;
                 view.machines = machines;
                 view.loaded = true;
@@ -392,6 +425,7 @@ impl AutomationsView {
     pub(super) fn open_detail(&mut self, id: &str, cx: &mut Context<Self>) {
         self.screen = Screen::Detail(id.to_owned());
         self.confirm_delete = None;
+        self.confirm_run = None;
         self.secret = None;
         self.notice = None;
         self.load_runs(id, cx);
@@ -405,10 +439,9 @@ impl AutomationsView {
             false,
             move |api| {
                 let reply = api.runs(&id)?;
-                Ok(reply["runs"]
-                    .as_array()
-                    .map(|runs| runs.iter().filter_map(Run::from_json).collect::<Vec<_>>())
-                    .unwrap_or_default())
+                Ok(reply["runs"].as_array().map_or_default(|runs| {
+                    runs.iter().filter_map(Run::from_json).collect::<Vec<_>>()
+                }))
             },
             move |view, runs, _| {
                 view.runs.insert(key, runs);
@@ -442,10 +475,31 @@ impl AutomationsView {
         );
     }
 
+    /// Whether the last run may have started a thread the cloud didn't hear
+    /// of.
+    pub(super) fn may_have_started(&self, automation: &Automation) -> bool {
+        self.runs
+            .get(&automation.id)
+            .and_then(|runs| runs.first())
+            .or(automation.last_run.as_ref())
+            .and_then(|run| run.detail.as_deref())
+            .is_some_and(|detail| detail.contains(automation::MAY_HAVE_STARTED))
+    }
+
     pub(super) fn run_now(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.working > 0 {
             return;
         }
+        let unsure = self
+            .automations
+            .iter()
+            .any(|automation| automation.id == id && self.may_have_started(automation));
+        if unsure && self.confirm_run.as_deref() != Some(id) {
+            self.confirm_run = Some(id.to_owned());
+            cx.notify();
+            return;
+        }
+        self.confirm_run = None;
         let id = id.to_owned();
         let again = id.clone();
         self.notice = None;
@@ -560,6 +614,17 @@ impl AutomationsView {
             )
     }
 
+    /// Whether `project` of `machine` is Home, which holds no worktrees.
+    pub(super) fn at_home(&self, machine: &str, project: Option<&str>) -> bool {
+        project.is_none_or(|project| {
+            self.projects
+                .get(machine)
+                .into_iter()
+                .flatten()
+                .any(|listed| listed.id == project && listed.home)
+        })
+    }
+
     /// The form for a new automation, or for `existing`.
     pub(super) fn open_form(&mut self, existing: Option<&str>, cx: &mut Context<Self>) {
         let automation = existing
@@ -577,15 +642,25 @@ impl AutomationsView {
                 .iter()
                 .find(|machine| machine.online)
                 .or(self.machines.first())
-                .map(|machine| machine.id.clone())
-                .unwrap_or_default();
+                .map_or_default(|machine| machine.id.clone());
             let fields = Fields {
+                every: "1".into(),
                 time: "09:00".into(),
-                timezone: crate::cloud::automation::local_timezone(),
+                timezone: automation::local_timezone(),
                 ..Fields::default()
             };
             (Draft::new(machine), fields)
         };
+        let mut draft = draft;
+        draft.at_home = self.at_home(&draft.machine, draft.project.as_deref());
+        let mut fields = fields;
+        // For switching an interval to a time of day.
+        if fields.time.is_empty() {
+            fields.time = "09:00".into();
+        }
+        if fields.timezone.is_empty() {
+            fields.timezone = automation::local_timezone();
+        }
         self.form = Some(Form::new(draft, &fields, &self.theme, self.metrics, cx));
         self.screen = Screen::Form;
         self.notice = None;
@@ -609,21 +684,31 @@ impl AutomationsView {
         };
         let body = match body {
             Ok(body) => body,
-            Err(error) => {
-                form.error = Some(error);
+            Err(invalid) => {
+                form.error = Some(invalid.text);
+                form.error_field = invalid.field;
                 cx.notify();
                 return;
             }
         };
         form.error = None;
-        let id = draft.id.clone();
+        form.error_field = None;
+        let was = draft.was.clone();
         self.call(
             true,
-            move |api| match &id {
-                Some(id) => api.update(id, &body),
-                None => api.create(&body),
+            move |api| save::save(&api, was.as_deref(), &body),
+            move |view, saved, cx| match saved {
+                Saved::Done { reply, problem } => {
+                    view.saved(&draft, &reply, cx);
+                    if let Some(problem) = problem {
+                        view.say(problem, true, cx);
+                    }
+                }
+                Saved::Conflict(message) => {
+                    view.failed(message, cx);
+                    view.reload(cx);
+                }
             },
-            move |view, reply, cx| view.saved(&draft, &reply, cx),
             cx,
         );
     }
@@ -777,6 +862,7 @@ mod tests {
                     id: "m1".into(),
                     name: "workstation".into(),
                     online: true,
+                    no_worktrees: false,
                 }];
                 view.loaded = true;
                 view.screen = Screen::List;
@@ -825,6 +911,7 @@ mod tests {
                 id: "m1".into(),
                 name: "workstation".into(),
                 online: false,
+                no_worktrees: false,
             }];
             view.open_form(None, cx);
             // Nothing typed yet: no name.

@@ -75,7 +75,7 @@ struct Framebuffer {
 impl Framebuffer {
     fn new(width: usize, height: usize) -> Self {
         let mut data = vec![0u8; width * height * 4];
-        for pixel in data.chunks_exact_mut(4) {
+        for pixel in data.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         Self {
@@ -609,7 +609,12 @@ impl Machine {
                     "The screen server drew outside of the screen.",
                 ));
             };
-            for (to, from) in target.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
+            for (to, from) in target
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(source.as_chunks::<4>().0)
+            {
                 to[0] = from[0];
                 to[1] = from[1];
                 to[2] = from[2];

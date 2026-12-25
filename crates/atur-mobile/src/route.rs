@@ -60,8 +60,7 @@ pub(crate) fn learn(client: &Client, stored: &[String], winner: &str) -> Vec<Str
     let learned = if client.supports_addresses() {
         client
             .request_addresses()
-            .map(|addresses| addresses.hosts)
-            .unwrap_or_default()
+            .map_or_default(|addresses| addresses.hosts)
     } else {
         Vec::new()
     };

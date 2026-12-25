@@ -30,8 +30,10 @@ pub(crate) fn titled(
     let command = Command::new(id.name(), title, dispatch(action));
     match model.settings.keymap.chord(id) {
         Some(chord) => command.shortcut(
-            gpui::Keystroke::parse(chord.as_str())
-                .map_or_else(|_| chord.to_string(), |key| key.to_string()),
+            muxy_ui::shortcuts::parse_keystroke(chord.as_str()).map_or_else(
+                |_| chord.to_string(),
+                |key| key.display(muxy_ui::shortcuts::host_os()).to_string(),
+            ),
         ),
         None => command,
     }
@@ -140,7 +142,7 @@ impl AppModel {
                 }
             },
         ));
-        palette.focus_handle(cx).focus(window);
+        palette.focus_handle(cx).focus(window, cx);
         self.overlay = Some(Overlay::Commands { palette, dark });
         cx.notify();
     }

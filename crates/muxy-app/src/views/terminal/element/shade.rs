@@ -125,12 +125,13 @@ fn rasterize(key: Key) -> Arc<RenderImage> {
             [0; 4]
         })
     });
-    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+    Arc::new(muxy_ui::bgra::render_image(pixels))
 }
 
 pub(super) fn paint(sprites: &[Sprite], window: &mut Window) {
     for sprite in sprites {
         let _ = window.paint_image(
+            sprite.bounds,
             sprite.bounds,
             gpui::Corners::all(px(0.0)),
             sprite.image.clone(),

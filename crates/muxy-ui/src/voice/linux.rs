@@ -405,7 +405,9 @@ fn set_phase(shared: &Shared, phase: Phase) {
 
 fn level(bytes: &[u8]) -> f32 {
     let peak = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|sample| i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs())
         .max()
         .unwrap_or(0);

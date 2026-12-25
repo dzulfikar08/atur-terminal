@@ -130,7 +130,7 @@ pub(super) fn page_targets(reply: &Value) -> Vec<Target> {
     reply
         .get("targetInfos")
         .and_then(Value::as_array)
-        .map(|infos| {
+        .map_or_default(|infos| {
             infos
                 .iter()
                 .filter(|info| info.get("type").and_then(Value::as_str) == Some("page"))
@@ -149,7 +149,6 @@ pub(super) fn page_targets(reply: &Value) -> Vec<Target> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn targets(connection: &mut Connection) -> Result<Vec<Target>, String> {

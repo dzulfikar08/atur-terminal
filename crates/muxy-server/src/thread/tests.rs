@@ -16,6 +16,10 @@ use muxy_protocol::{
     SessionStatus, StartThread, ThreadEvent, ThreadLink, ThreadRecord,
 };
 
+mod children;
+mod pull_requests;
+mod scheduled;
+
 use super::discover;
 use crate::connection::Outbox;
 use crate::{Registry, ServerEvent, ServerSettings};
@@ -269,13 +273,23 @@ fn kinds(records: &[ThreadRecord]) -> Vec<&'static str> {
         .collect()
 }
 
+/// [`kinds`] with a first prompt before `ready`: the agent starts before the
+/// prompt is saved, so either may come first.
+fn kinds_in_order(records: &[ThreadRecord]) -> Vec<&'static str> {
+    let mut kinds = kinds(records);
+    if kinds.starts_with(&["ready", "prompt"]) {
+        kinds.swap(0, 1);
+    }
+    kinds
+}
+
 #[test]
 fn a_thread_runs_a_turn_and_is_listed_as_a_thread() {
     let fixture = Fixture::memory();
     let info = fixture.start(Some("Say hello\nplease"));
     let records = fixture.wait(info.id, |records| finished(records) == 1);
     assert_eq!(
-        kinds(&records),
+        kinds_in_order(&records),
         ["prompt", "ready", "started", "text", "finished"]
     );
 
@@ -346,7 +360,7 @@ fn an_approval_is_answered_once_and_resolved_for_everyone() {
 
     let records = fixture.wait(info.id, |records| finished(records) == 1);
     assert_eq!(
-        kinds(&records),
+        kinds_in_order(&records),
         [
             "prompt", "ready", "started", "asked", "answered", "text", "finished"
         ]
@@ -720,8 +734,10 @@ fn a_thread_outlives_the_server_and_continues() {
     assert_eq!(listed.status, SessionStatus::Ended);
     assert_eq!(listed.thread.as_ref().unwrap().title, "before");
 
+    // The agent starts before the prompt is saved, so either comes first.
     let records = fixture.wait(info.id, |records| finished(records) == 1);
-    assert_eq!(kinds(&records)[0], "prompt");
+    let place = |kind| kinds(&records).iter().position(|k| *k == kind).unwrap();
+    assert!(place("prompt") < place("started"));
 
     fixture
         .registry
@@ -1560,6 +1576,14 @@ fn real_terminal_becomes_a_thread() {
     std::thread::sleep(Duration::from_secs(2));
     eprintln!("terminal:\n{}", screen(&fixture, terminal.id));
     assert_eq!(fixture.registry.activity.provider(terminal.id), Some(agent));
+    // Its session is told from others by what its process says.
+    let process = super::process::find(
+        &fixture.registry.catalog.identity().to_string(),
+        terminal.id,
+        agent,
+    )
+    .unwrap();
+    assert!(process.started.is_some() && process.var("HOME").is_some());
 
     let info = fixture
         .registry
@@ -1600,6 +1624,167 @@ fn real_terminal_becomes_a_thread() {
         .to_lowercase();
     eprintln!("answer: {answer}");
     assert!(answer.contains("kiwi"), "{records:#?}");
+}
+
+/// The real Claude Code takes a turn of its own when a background command
+/// ends, keeps running through a settings change meanwhile, and restarts for
+/// it afterwards.
+#[test]
+#[ignore = "starts the real Claude Code, which uses its account"]
+fn real_agent_goes_on_after_background_work() {
+    let fixture = Fixture::memory();
+    *fixture
+        .registry
+        .threads
+        .agents
+        .fake
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    let request = StartThread {
+        plan: false,
+        project: fixture.registry.home_project(),
+        operation: OperationId::new(),
+        directory: ServerPath(fixture.root.as_os_str().as_encoded_bytes().to_vec()),
+        agent: AgentProvider::Claude,
+        model: Some("haiku".to_owned()),
+        access: AgentAccess::Full,
+        resume: None,
+        prompt: Some(
+            "Run `sleep 12; echo kiwi` with the Bash tool and run_in_background true, then end your turn at once with the word STARTED. Do not wait for it. When it ended, read its output and reply with the word it printed."
+                .to_owned(),
+        ),
+        link: None,
+        effort: None,
+        fast: false,
+        images: Vec::new(),
+        origin: None,
+    };
+    let info = fixture.registry.start_thread(&request, None).unwrap();
+    let thread = fixture.registry.thread(info.id).unwrap();
+    let wait = |turns: usize| {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let records = thread.history(u64::MAX, 512).unwrap().records;
+            if finished(&records) >= turns || Instant::now() > deadline {
+                assert!(finished(&records) >= turns, "{records:#?}");
+                break records;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait(1);
+    let shown = thread.info();
+    assert_eq!((shown.state, shown.background.count), (AgentState::Done, 1));
+    thread
+        .configure(muxy_protocol::ThreadSettings {
+            effort: Some("low".to_owned()),
+            ..shown.settings.unwrap()
+        })
+        .unwrap();
+    assert!(thread.has_agent());
+    let records = wait(2);
+    eprintln!("{:#?}", kinds(&records));
+    let refused = records
+        .iter()
+        .any(|record| matches!(record.event, ThreadEvent::Warning(_)));
+    assert!(!refused, "{records:#?}");
+    until("the agent restarts for the settings", || {
+        !thread.has_agent()
+    });
+    thread.prompt("Which word was it? Just the word.").unwrap();
+    let records = wait(3);
+    let said = records.iter().rev().find_map(|record| match &record.event {
+        ThreadEvent::Text(text) => Some(text.text.to_lowercase()),
+        _ => None,
+    });
+    assert!(
+        said.is_some_and(|said| said.contains("kiwi")),
+        "{records:#?}"
+    );
+}
+
+/// A stopped server leaves nothing of the real Claude Code running, and the
+/// session goes on in the next one.
+#[test]
+#[ignore = "starts the real Claude Code, which uses its account"]
+fn real_agent_ends_its_background_command_with_the_server() {
+    // Told from any other by its odd length.
+    let command = format!("sleep 9{}", std::process::id());
+    let running = || {
+        let found = std::process::Command::new("pgrep")
+            .args(["-f", &command])
+            .output()
+            .unwrap();
+        found.status.success()
+    };
+    let real = |fixture: &Fixture| {
+        *fixture
+            .registry
+            .threads
+            .agents
+            .fake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    };
+    let wait = |thread: &super::live::Thread, turns: usize| {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while finished(&thread.history(u64::MAX, 512).unwrap().records) < turns {
+            assert!(Instant::now() < deadline, "no turn {turns}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let root = temp_root();
+    let id = {
+        let mut fixture = Fixture::persistent(root.clone());
+        real(&fixture);
+        let request = StartThread {
+            plan: false,
+            project: fixture.registry.home_project(),
+            operation: OperationId::new(),
+            directory: ServerPath(fixture.root.as_os_str().as_encoded_bytes().to_vec()),
+            agent: AgentProvider::Claude,
+            model: Some("haiku".to_owned()),
+            access: AgentAccess::Full,
+            resume: None,
+            prompt: Some(format!(
+                "Remember the word kiwi. Run `{command}` with the Bash tool and run_in_background true, then end your turn at once with the word STARTED."
+            )),
+            link: None,
+            effort: None,
+            fast: false,
+            images: Vec::new(),
+            origin: None,
+        };
+        let info = fixture.registry.start_thread(&request, None).unwrap();
+        let thread = fixture.registry.thread(info.id).unwrap();
+        wait(&thread, 1);
+        assert_eq!(thread.info().background.count, 1);
+        assert!(running());
+        let started = Instant::now();
+        fixture.registry.shutdown();
+        eprintln!("stopped after {:?}", started.elapsed());
+        assert!(!running(), "the command outlived the server");
+        let records = thread.history(u64::MAX, 512).unwrap().records;
+        assert!(warned(&records, "1 background task ended with the agent"));
+        fixture.keep = true;
+        info.id
+    };
+    let fixture = Fixture::persistent(root);
+    real(&fixture);
+    let thread = fixture.registry.thread(id).unwrap();
+    thread
+        .prompt("Which word did I ask you to remember? Just the word.")
+        .unwrap();
+    wait(&thread, 2);
+    let records = thread.history(u64::MAX, 512).unwrap().records;
+    let said = records.iter().rev().find_map(|record| match &record.event {
+        ThreadEvent::Text(text) => Some(text.text.to_lowercase()),
+        _ => None,
+    });
+    assert!(
+        said.is_some_and(|said| said.contains("kiwi")),
+        "{records:#?}"
+    );
 }
 
 fn issue(number: u32) -> ThreadLink {
@@ -3397,4 +3582,516 @@ fn the_files_a_restore_saved_can_be_put_back() {
             .count(),
         1
     );
+}
+
+/// Claude Code with background work: a prompt containing "bg" starts a task
+/// that ends once `$GO_FILE` exists, and the CLI then takes a turn of its
+/// own; one containing "sub" starts a subagent that asks before a command and
+/// ends when it is answered. "srv" starts a command in a process group of its
+/// own, as Claude Code does, whose PID goes to `$GO_FILE`; "two" two tasks
+/// that end at once and get a turn each; "die" crashes. Settings it is sent
+/// are noted in `$ARGS_FILE`.
+const CLAUDE_BACKGROUND: &str = r#"
+echo "$0 $*" >> "$ARGS_FILE"
+srv=
+bye() { [ -z "$srv" ] || kill -9 "$srv"; exit 143; }
+trap bye TERM
+task() { printf '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"%s","description":"Run the suite"}]}\n' "$1"; }
+turn() { printf '{"type":"assistant","uuid":"uuid-%s","message":{"id":"m%s","role":"assistant","content":[{"type":"text","text":"%s"}]},"parent_tool_use_id":null}\n' "$1" "$1" "$1"; }
+none() { echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'; }
+own() {
+  echo '{"type":"system","subtype":"init","session_id":"abc-session"}'
+  echo '{"type":"system","subtype":"status","status":"requesting"}'
+  turn own
+  echo '{"type":"result","subtype":"success","origin":{"kind":"task-notification"},"usage":{}}'
+}
+while read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      echo '{"type":"control_response","response":{"subtype":"success","request_id":"atur-1","response":{}}}' ;;
+    *'"subtype":"set_model"'*) echo "live set_model $line" >> "$ARGS_FILE" ;;
+    *'"subtype":"set_permission_mode"'*) echo "live $line" >> "$ARGS_FILE" ;;
+    *'"behavior":"allow"'*) echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"abc-session"}'
+      case "$line" in
+        *bg*) task local_bash; turn bg
+          ( while [ ! -e "$GO_FILE" ]; do sleep 0.05; done; none; own ) & ;;
+        *two*) task local_bash; turn two
+          ( while [ ! -e "$GO_FILE" ]; do sleep 0.05; done; none; own; sleep 0.5; own ) & ;;
+        *srv*) task local_bash; turn srv
+          set -m; sleep 300 & srv=$!; set +m; echo $srv > "$GO_FILE" ;;
+        *hang*) turn hang; continue ;;
+        *die*) exit 1 ;;
+        *sub*) task local_agent
+          echo '{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"agent_id":"b1"}}'
+          turn sub ;;
+        *) turn plain ;;
+      esac
+      echo '{"type":"result","subtype":"success","usage":{}}' ;;
+  esac
+done
+bye
+"#;
+
+impl Fixture {
+    /// Claude Code with background work ([`CLAUDE_BACKGROUND`]); returns the
+    /// file its command lines are noted in, and the one that ends its task.
+    fn fake_claude_background(&self) -> (PathBuf, PathBuf) {
+        let aux = temp_root();
+        let (args, go) = (aux.join("args"), aux.join("go"));
+        let mut spec = AgentSpec::claude(std::env::temp_dir());
+        "sh".clone_into(&mut spec.program);
+        spec.args = vec!["-c".to_owned(), CLAUDE_BACKGROUND.to_owned()];
+        spec.env = vec![
+            ("ARGS_FILE".to_owned(), args.display().to_string()),
+            ("GO_FILE".to_owned(), go.display().to_string()),
+        ];
+        *self
+            .registry
+            .threads
+            .agents
+            .fake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(spec);
+        (args, go)
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn warned(records: &[ThreadRecord], text: &str) -> bool {
+    records
+        .iter()
+        .any(|record| matches!(&record.event, ThreadEvent::Warning(w) if w.text.contains(text)))
+}
+
+/// Stopping the agent would kill its background work: new settings wait for
+/// it, and for the turn the agent takes when it ends.
+#[test]
+fn background_work_outlives_a_settings_change_and_its_end_is_a_turn() {
+    let fixture = Fixture::memory();
+    let (args, go) = fixture.fake_claude_background();
+    let info = fixture.start_with(AgentProvider::Claude, Some("bg"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    fixture.wait(info.id, |records| finished(records) == 1);
+    let shown = thread.info();
+    assert_eq!((shown.state, shown.background.count), (AgentState::Done, 1));
+    assert_eq!(shown.background.tasks[0].title, "Run the suite");
+    let listed = || fixture.registry.list_threads()[0].background;
+    assert_eq!(listed(), 1);
+
+    let settings = muxy_protocol::ThreadSettings {
+        model: Some("claude-sonnet-5-5".to_owned()),
+        ..muxy_protocol::ThreadSettings::default()
+    };
+    thread.configure(settings).unwrap();
+    // Stopping between turns stops nothing either.
+    thread.interrupt().unwrap();
+    until("the running agent gets the settings", || {
+        agent_starts(&args)
+            .iter()
+            .any(|line| line.contains("live set_model"))
+    });
+    assert!(thread.has_agent());
+    assert_eq!(thread.info().background.count, 1);
+
+    fs::write(&go, "").unwrap();
+    let records = fixture.wait(info.id, |records| finished(records) == 2);
+    let kinds: Vec<&str> = kinds(&records)
+        .into_iter()
+        .filter(|kind| ["started", "finished"].contains(kind))
+        .collect();
+    assert_eq!(kinds, ["started", "finished", "started", "finished"]);
+    until("the agent restarts for the settings after its turn", || {
+        !thread.has_agent()
+    });
+    assert_eq!((thread.info().background.count, listed()), (0, 0));
+
+    // The agent's own turn belongs to the prompt before it: the next prompt
+    // begins after it, and a fork of that prompt has both turns.
+    thread.prompt("plain").unwrap();
+    let records = fixture.wait(info.id, |records| finished(records) == 3);
+    let seqs = prompt_seqs(&records);
+    let fork = fixture
+        .registry
+        .fork_thread(info.id, seqs[0], None)
+        .unwrap();
+    let copied = fixture.registry.thread(fork.id).unwrap();
+    assert_eq!(finished(&copied.history(u64::MAX, 512).unwrap().records), 2);
+    thread
+        .rewind(seqs[1], false, Some("plain again".to_owned()))
+        .unwrap();
+    fixture.wait(info.id, |records| finished(records) == 4);
+    let starts = agent_starts(&args);
+    assert!(
+        starts
+            .last()
+            .unwrap()
+            .ends_with("--resume abc-session --resume-session-at uuid-own"),
+        "{starts:?}"
+    );
+}
+
+/// A background subagent asks when no turn runs: the thread waits for the
+/// answer, and is done, not working, after it.
+#[test]
+fn a_background_subagent_asks_after_the_turn_ended() {
+    let fixture = Fixture::memory();
+    fixture.fake_claude_background();
+    let info = fixture.start_with(AgentProvider::Claude, Some("sub"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    fixture.wait(info.id, |records| finished(records) == 1);
+    let shown = thread.info();
+    assert_eq!((shown.state, shown.pending.len()), (AgentState::Blocked, 1));
+    thread.prompt("plain").unwrap();
+    assert_eq!(thread.info().queue.prompts.len(), 1);
+    thread.answer("p1", AgentDecision::Allow).unwrap();
+    fixture.wait(info.id, |records| finished(records) == 2);
+    until("the thread is done", || {
+        let shown = thread.info();
+        shown.state == AgentState::Done && shown.background.count == 0
+    });
+}
+
+/// Whatever ends the agent with work in the background says so, also a
+/// server that died, and leaves no approval waiting.
+#[test]
+fn background_work_that_ended_with_the_agent_is_told() {
+    let fixture = Fixture::memory();
+    fixture.fake_claude_background();
+    let info = fixture.start_with(AgentProvider::Claude, Some("sub"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    fixture.wait(info.id, |records| finished(records) == 1);
+    // The folder as a server that died now would leave it.
+    let died = temp_root();
+    copy_folder(&fixture.registry.threads.folder(info.id), &died);
+    let lost = super::live::Thread::load(died, fixture.registry.threads.context()).unwrap();
+    let records = lost.history(u64::MAX, 512).unwrap().records;
+    assert!(warned(&records, "may still be running"));
+    assert_eq!(lost.info().background.count, 0);
+    let count = |kind: &str| kinds(&records).iter().filter(|k| **k == kind).count();
+    assert_eq!((count("asked"), count("answered")), (1, 1));
+
+    let first = prompt_seqs(&records)[0];
+    until("the approval is answered or withdrawn", || {
+        thread.answer("p1", AgentDecision::Allow).is_ok()
+    });
+    until("the subagent ended", || thread.info().background.count == 0);
+    thread.prompt("bg").unwrap();
+    fixture.wait(info.id, |records| finished(records) == 2);
+    thread.rewind(first, false, None).unwrap();
+    assert_eq!(thread.info().background.count, 0);
+    let records = thread.history(u64::MAX, 512).unwrap().records;
+    assert!(warned(&records, "1 background task ended"));
+}
+
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// A server that stops waits for its agents, which end what they run in
+/// process groups of its own; nothing may meet the next server.
+#[test]
+fn a_stopping_server_leaves_no_agent_and_no_background_command() {
+    let fixture = Fixture::memory();
+    let (_, pid) = fixture.fake_claude_background();
+    let info = fixture.start_with(AgentProvider::Claude, Some("srv"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    fixture.wait(info.id, |records| finished(records) == 1);
+    until("the command runs", || {
+        fs::read_to_string(&pid).is_ok_and(|pid| alive(pid.trim()))
+    });
+    let pid = fs::read_to_string(&pid).unwrap();
+    fixture.registry.shutdown();
+    assert!(!alive(pid.trim()));
+    let records = thread.history(u64::MAX, 512).unwrap().records;
+    assert!(warned(&records, "1 background task ended with the agent"));
+    // A client still connected starts none meanwhile.
+    assert!(thread.prompt("plain").is_err());
+}
+
+/// Going back ends the command before the files are restored.
+#[test]
+fn background_commands_end_before_files_are_restored() {
+    let fixture = Fixture::memory();
+    let (_, pid) = fixture.fake_claude_background();
+    fixture.checkout();
+    fs::write(fixture.root.join("a.txt"), "start").unwrap();
+    let info = fixture.start_with(AgentProvider::Claude, Some("srv"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    let records = fixture.wait(info.id, |records| finished(records) == 1);
+    fs::write(fixture.root.join("a.txt"), "after").unwrap();
+    let first = prompt_seqs(&records)[0];
+    thread.rewind(first, true, None).unwrap();
+    assert!(!alive(fs::read_to_string(&pid).unwrap().trim()));
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("a.txt")).unwrap(),
+        "start"
+    );
+    let records = thread.history(u64::MAX, 512).unwrap().records;
+    assert!(warned(&records, "1 background task ended with the agent"));
+}
+
+/// An agent that dies by itself doesn't end its tasks, and says nothing.
+#[test]
+fn a_crash_with_background_work_is_told() {
+    let fixture = Fixture::memory();
+    fixture.fake_claude_background();
+    let info = fixture.start_with(AgentProvider::Claude, Some("bg"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    fixture.wait(info.id, |records| finished(records) == 1);
+    thread.prompt("die").unwrap();
+    let records = fixture.wait(info.id, |records| kinds(records).contains(&"exited"));
+    assert!(warned(&records, "may still be running"));
+    assert_eq!(thread.info().background.count, 0);
+}
+
+/// The list says what runs now, not what a server that died left in
+/// `meta.json`.
+#[test]
+fn a_dead_servers_background_work_is_not_listed() {
+    let root = temp_root();
+    let info = {
+        let mut fixture = Fixture::persistent(root.clone());
+        fixture.fake_claude_background();
+        let info = fixture.start_with(AgentProvider::Claude, Some("plain"));
+        fixture.wait(info.id, |records| finished(records) == 1);
+        fixture.keep = true;
+        info
+    };
+    let fixture = Fixture::persistent(root);
+    let meta = fixture.registry.threads.folder(info.id).join("meta.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&meta).unwrap()).unwrap();
+    saved["background"] = 2.into();
+    fs::write(&meta, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let listed = fixture.registry.list_threads();
+    let listed = listed.iter().find(|t| t.session == info.id).unwrap();
+    assert_eq!(listed.background, 0);
+}
+
+/// Less access reaches the agent at once: in a turn, and while only a
+/// background subagent waits for an approval. More waits for the turn's end.
+#[test]
+fn a_lowered_access_does_not_wait_for_the_turn() {
+    let fixture = Fixture::memory();
+    let (args, _) = fixture.fake_claude_background();
+    let info = fixture.start_with(AgentProvider::Claude, Some("sub"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    fixture.wait(info.id, |records| finished(records) == 1);
+    assert_eq!(thread.info().state, AgentState::Blocked);
+    let configure = |access| {
+        let settings = muxy_protocol::ThreadSettings {
+            access,
+            ..thread.info().settings.unwrap()
+        };
+        thread.configure(settings).unwrap();
+    };
+    // The stand-in's mode is always the same one; that it is told counts.
+    let told = || {
+        agent_starts(&args)
+            .iter()
+            .filter(|line| line.contains("set_permission_mode"))
+            .count()
+    };
+    assert_eq!(told(), 0);
+    configure(AgentAccess::AcceptEdits);
+    until("the waiting agent takes it", || told() == 1);
+    thread.answer("p1", AgentDecision::Allow).unwrap();
+    until("the subagent ended", || thread.info().background.count == 0);
+
+    let info = fixture.start_with(AgentProvider::Claude, Some("hang"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    until("the turn runs", || {
+        thread.info().state == AgentState::Working
+    });
+    let configure = |access| {
+        let settings = muxy_protocol::ThreadSettings {
+            access,
+            ..thread.info().settings.unwrap()
+        };
+        thread.configure(settings).unwrap();
+    };
+    configure(AgentAccess::AcceptEdits);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(told(), 1, "a higher one waits");
+    configure(AgentAccess::Ask);
+    until("the lower one arrives", || told() == 2);
+    assert_eq!(thread.info().state, AgentState::Working);
+}
+
+/// Files are not put back under the thread's own background subagent.
+#[test]
+fn saved_files_are_not_put_back_while_a_subagent_works() {
+    let fixture = Fixture::memory();
+    fixture.fake_claude_background();
+    fixture.checkout();
+    fs::write(fixture.root.join("a.txt"), "start").unwrap();
+    let info = fixture.start_with(AgentProvider::Claude, Some("sub"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    fixture.wait(info.id, |records| finished(records) == 1);
+    let saved = format!("refs/atur/threads/{:x}/before-revert-0-1", info.id.get());
+    let refused = thread.restore_saved(&saved).unwrap_err();
+    assert!(
+        refused.message().contains("subagent"),
+        "{}",
+        refused.message()
+    );
+}
+
+/// Each result gets a turn of its own: settings that wait must not stop the
+/// agent between the two.
+#[test]
+fn settings_wait_for_every_result() {
+    let fixture = Fixture::memory();
+    let (_, go) = fixture.fake_claude_background();
+    let info = fixture.start_with(AgentProvider::Claude, Some("two"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    fixture.wait(info.id, |records| finished(records) == 1);
+    let settings = muxy_protocol::ThreadSettings {
+        effort: Some("high".to_owned()),
+        ..thread.info().settings.unwrap()
+    };
+    thread.configure(settings).unwrap();
+    fs::write(&go, "").unwrap();
+    fixture.wait(info.id, |records| finished(records) == 3);
+    until("the agent restarts then", || !thread.has_agent());
+}
+
+/// Handing over waits for the background work without the thread's lock: the
+/// thread is listed and read meanwhile, and a prompt that comes then runs in
+/// the thread when the hand-off fails, never beside the old agent.
+#[test]
+fn a_thread_stays_usable_while_its_agent_is_stopped() {
+    let fixture = Fixture::memory();
+    let (args, _) = fixture.fake_claude_background();
+    // An agent that ignores the request, so it is killed after its time.
+    {
+        let agents = &fixture.registry.threads.agents;
+        let mut fake = agents.fake.lock().unwrap();
+        let script = &mut fake.as_mut().unwrap().args[1];
+        *script = script
+            .replace("trap bye TERM", "trap '' TERM")
+            .replace("done\nbye\n", "done\nwhile :; do sleep 0.1; done\n");
+    }
+    let info = fixture.start_with(AgentProvider::Claude, Some("bg"));
+    let thread = fixture.registry.thread(info.id).unwrap();
+    let records = fixture.wait(info.id, |records| finished(records) == 1);
+    let first = prompt_seqs(&records)[0];
+    let going_back = {
+        let thread = Arc::clone(&thread);
+        std::thread::spawn(move || thread.rewind(first, false, None))
+    };
+    until("the agent is asked to stop", || !thread.has_agent());
+    let asked = Instant::now();
+    assert_eq!(fixture.registry.list_threads().len(), 1);
+    assert!(thread.handing().is_err());
+    thread.prompt("plain").unwrap();
+    assert_eq!(thread.info().queue.prompts.len(), 1);
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "the lock was held"
+    );
+    let starts = || {
+        let lines = agent_starts(&args);
+        lines
+            .iter()
+            .filter(|line| line.contains("--input-format"))
+            .count()
+    };
+    assert_eq!(starts(), 1, "no agent beside the one that ends");
+    going_back.join().unwrap().unwrap();
+    let records = fixture.wait(info.id, |records| finished(records) == 2);
+    assert!(warned(&records, "may still be running"));
+    assert_eq!(starts(), 2);
+    assert_eq!(thread.info().queue.prompts.len(), 0);
+}
+
+/// Leaves in `folder` the note of a server that was killed, and the agent it
+/// names, which ignores SIGTERM and runs a command in a group of its own.
+fn leave_an_orphan(folder: &std::path::Path) -> (std::process::Child, String) {
+    use std::os::unix::process::CommandExt;
+    let file = temp_root().join("pid");
+    let script = format!(
+        "trap '' TERM; set -m; sleep 300 & echo $! > {}; while :; do sleep 0.1; done",
+        file.display()
+    );
+    let agent = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    until("its command runs", || {
+        fs::read_to_string(&file).is_ok_and(|pid| alive(pid.trim()))
+    });
+    let mut server = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let named = |pid| super::orphan::ProcessId::of(pid).unwrap();
+    let note = serde_json::json!({ "agent": named(agent.id()), "server": named(server.id()) });
+    server.kill().unwrap();
+    server.wait().unwrap();
+    fs::write(folder.join("process.json"), note.to_string()).unwrap();
+    let command = fs::read_to_string(&file).unwrap().trim().to_owned();
+    (agent, command)
+}
+
+/// A saved thread, and a server after its own that hasn't loaded it.
+fn unopened_thread() -> (Fixture, SessionInfo) {
+    let root = temp_root();
+    let info = {
+        let mut fixture = Fixture::persistent(root.clone());
+        fixture.fake_claude_background();
+        let info = fixture.start_with(AgentProvider::Claude, Some("plain"));
+        fixture.wait(info.id, |records| finished(records) == 1);
+        let note = fixture
+            .registry
+            .threads
+            .folder(info.id)
+            .join("process.json");
+        assert!(note.exists());
+        fixture.registry.shutdown();
+        assert!(!note.exists(), "the agent ended normally");
+        fixture.keep = true;
+        info
+    };
+    (Fixture::persistent(root), info)
+}
+
+#[test]
+fn a_started_server_ends_the_agents_of_threads_nobody_opens() {
+    let (fixture, info) = unopened_thread();
+    let folder = fixture.registry.threads.folder(info.id);
+    let (mut agent, command) = leave_an_orphan(&folder);
+    fixture.registry.end_orphaned_agents();
+    until("the agent and its command ended", || {
+        !matches!(agent.try_wait(), Ok(None)) && !alive(&command)
+    });
+    until("the note is gone", || !folder.join("process.json").exists());
+}
+
+#[test]
+fn deleting_a_thread_nobody_opened_ends_its_old_agent() {
+    let (fixture, info) = unopened_thread();
+    let folder = fixture.registry.threads.folder(info.id);
+    let (mut agent, command) = leave_an_orphan(&folder);
+    let asked = Instant::now();
+    fixture.registry.threads.discard(info.id);
+    // It takes 3 seconds to be killed, which nobody waits for.
+    assert!(asked.elapsed() < Duration::from_secs(2));
+    assert!(!folder.exists());
+    until("the agent and its command ended", || {
+        !matches!(agent.try_wait(), Ok(None)) && !alive(&command)
+    });
 }

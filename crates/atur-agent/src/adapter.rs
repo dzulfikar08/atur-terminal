@@ -63,6 +63,19 @@ pub trait Adapter: Send {
     ) -> Step {
         Step::default()
     }
+    /// Changes the running agent's model, effort, fast mode and access to the
+    /// spec's from its next turn on, without starting it again. Returns
+    /// whether it took all of it; a restart does the rest. Agents that can't
+    /// keep this default.
+    fn configure(&mut self, _spec: &AgentSpec) -> (Step, bool) {
+        (Step::default(), false)
+    }
+    /// Gives the running agent the spec's access at once, also during a
+    /// turn, for a lower one. Agents that take it with their next turn keep
+    /// this default.
+    fn restrict(&mut self, _spec: &AgentSpec) -> Step {
+        Step::default()
+    }
     /// The agent's process ended: the running turn and every queued prompt
     /// end as failed, approvals are withdrawn, and later prompts fail.
     fn closed(&mut self) -> Step;

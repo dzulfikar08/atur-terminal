@@ -45,7 +45,9 @@ fn decode(bytes: &[u8]) -> Result<String, String> {
             return Err("invalid UTF-16 text".to_owned());
         }
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 let pair = [pair[0], pair[1]];
                 if little {

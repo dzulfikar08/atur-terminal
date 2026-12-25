@@ -18,7 +18,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 
 /// How long the browser has to come back.
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub(crate) const TIMEOUT: Duration = Duration::from_mins(5);
 const MAX_REQUEST_LINE: usize = 8 * 1024;
 const MAX_CODE: usize = 512;
 const MAX_STATE: usize = 128;

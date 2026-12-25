@@ -6,6 +6,8 @@ mod macos;
 use linux::{agent_provider, foreground_member, process_directory};
 #[cfg(target_os = "macos")]
 use macos::{agent_provider, foreground_member, process_directory};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{process_ids, process_listing, processes};
 
 use super::backing::Backing;
 use std::time::{Duration, Instant};

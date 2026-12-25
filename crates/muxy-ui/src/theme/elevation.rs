@@ -30,5 +30,6 @@ fn layer(offset: f32, blur: f32, opacity: f32) -> BoxShadow {
         offset: point(px(0.0), px(offset)),
         blur_radius: px(blur),
         spread_radius: px(0.0),
+        inset: false,
     }
 }

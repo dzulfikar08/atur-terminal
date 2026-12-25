@@ -421,8 +421,7 @@ impl CodexAdapter {
     fn ask_user_input(&mut self, rpc_id: Value, params: &Value, step: &mut Step) {
         let list = at(params, &["questions"])
             .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+            .map_or_default(Vec::as_slice);
         if list.is_empty() {
             step.send(json!({ "jsonrpc": "2.0", "id": rpc_id, "result": { "answers": {} } }));
             return;
@@ -847,12 +846,11 @@ fn user_input_reply(rpc_id: &Value, ids: &[String], answers: Option<&[QuestionAn
 fn command_title(value: &Value) -> String {
     let actions: Vec<&str> = at(value, &["commandActions"])
         .and_then(Value::as_array)
-        .map(|list| {
+        .map_or_default(|list| {
             list.iter()
                 .filter_map(|a| str_at(a, &["command"]))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     if actions.is_empty() {
         owned(value, &["command"])
     } else {
@@ -863,7 +861,7 @@ fn command_title(value: &Value) -> String {
 fn changes(item: &Value) -> Vec<FileChange> {
     at(item, &["changes"])
         .and_then(Value::as_array)
-        .map(|list| {
+        .map_or_default(|list| {
             list.iter()
                 .map(|change| FileChange {
                     path: owned(change, &["path"]),
@@ -876,7 +874,6 @@ fn changes(item: &Value) -> Vec<FileChange> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn file_names(item: &Value) -> String {

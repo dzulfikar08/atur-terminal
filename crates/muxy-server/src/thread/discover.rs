@@ -7,7 +7,7 @@
 //! folder are looked at: those a thread owns are skipped, and of the rest,
 //! the one written since the agent started. When two fit (another agent of
 //! the same kind works in the same folder), nothing is guessed. Where the
-//! agent's start is unknown (no `/proc`, as on macOS), the newest one is
+//! agent's start is unknown (its process could not be read), the newest one is
 //! taken.
 
 use std::fs;
@@ -186,8 +186,7 @@ pub(crate) fn find(places: &Places, lookup: &Lookup<'_>) -> Result<Found, Missin
         AgentProvider::Codex => places
             .codex
             .as_ref()
-            .map(|(home, folder)| codex(home, folder, lookup.cwd, lookup.since))
-            .unwrap_or_default(),
+            .map_or_default(|(home, folder)| codex(home, folder, lookup.cwd, lookup.since)),
         _ => return Err(Missing::NotFound),
     };
     // A session named on the agent's command line, when it is one: a
@@ -226,7 +225,7 @@ pub(crate) fn find(places: &Places, lookup: &Lookup<'_>) -> Result<Found, Missin
         .collect();
     if lookup.since.is_none() {
         // Unknown start: the newest is the likeliest.
-        fitting.sort_by(|a, b| b.modified.cmp(&a.modified));
+        fitting.sort_by_key(|a| std::cmp::Reverse(a.modified));
         fitting.truncate(1);
     }
     match fitting.len() {
@@ -312,7 +311,7 @@ fn codex(home: &AgentHome, folder: &Path, cwd: &Path, since: Option<SystemTime>)
             (rollout && since.is_none_or(|since| modified >= since)).then_some((modified, path))
         }));
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
     files
         .into_iter()
         .take(CODEX_CANDIDATES)
@@ -330,15 +329,13 @@ fn codex(home: &AgentHome, folder: &Path, cwd: &Path, since: Option<SystemTime>)
 /// The `count` newest `YYYY/MM/DD` folders under `root`, newest first.
 fn newest_days(root: &Path, count: usize) -> Vec<PathBuf> {
     let sorted = |dir: &Path| -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                    .map(|entry| entry.path())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = fs::read_dir(dir).map_or_default(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path())
+                .collect()
+        });
         dirs.sort_by(|a, b| b.cmp(a));
         dirs
     };

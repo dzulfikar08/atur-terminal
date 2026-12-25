@@ -30,7 +30,7 @@ pub(crate) fn status_bar(model: &AppModel, cx: &mut Context<AppModel>) -> impl I
         .child(
             div()
                 .flex()
-                .flex_grow()
+                .flex_grow_1()
                 .min_w(px(0.0))
                 .items_center()
                 .gap(px(8.0))

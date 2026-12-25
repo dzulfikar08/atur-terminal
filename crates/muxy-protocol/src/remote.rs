@@ -407,7 +407,7 @@ fn unhex<const N: usize>(value: &str) -> Result<[u8; N], ErrorCode> {
         return Err(ErrorCode::BadRequest);
     }
     let mut bytes = [0; N];
-    for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
+    for (byte, pair) in bytes.iter_mut().zip(digits.as_chunks::<2>().0) {
         let high = char::from(pair[0]).to_digit(16);
         let low = char::from(pair[1]).to_digit(16);
         let (Some(high), Some(low)) = (high, low) else {

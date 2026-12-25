@@ -5,15 +5,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder, px,
-    relative,
+    AnyElement, AppContext, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, canvas, div,
+    prelude::FluentBuilder, px, relative,
 };
 use muxy_ui::components::{ButtonInteraction, IconGlyph};
 use muxy_ui::icon::Icon;
 use muxy_ui::tr;
 
 use super::diff::{self, Combined, FileDiff, Hunk, SplitRow, TurnChanges};
+use super::highlight::{Lang, Spans};
+use super::rich::colors;
 use super::transcript::DiffLine;
 use super::{MAX_LINES, ThreadView, ThreadViewEvent, count, diff_color};
 
@@ -704,7 +706,9 @@ impl ThreadView {
                     .child(tr!("Binary file changed")),
             );
         }
+        let lang = Lang::of_path(&part.path).filter(|lang| *lang != Lang::Diff);
         for hunk in &part.hunks {
+            let spans = |line| lang.and_then(|lang| hunk.colors(lang, line));
             if *budget == 0 {
                 break;
             }
@@ -713,14 +717,15 @@ impl ThreadView {
             match self.diff_panel.layout {
                 Layout::Stacked => {
                     for line in hunk.lines.iter().take(*budget) {
-                        rows = rows.child(self.stacked_row(line));
+                        rows = rows.child(self.stacked_row(line, spans(line)));
                     }
                     *budget = budget.saturating_sub(hunk.lines.len());
                 }
                 Layout::Split => {
                     let split = diff::split_rows(&hunk.lines);
                     for row in split.iter().take(*budget) {
-                        rows = rows.child(self.split_row(row));
+                        let colors = [row.left.and_then(spans), row.right.and_then(spans)];
+                        rows = rows.child(self.split_row(row, colors));
                     }
                     *budget = budget.saturating_sub(split.len());
                 }
@@ -754,7 +759,7 @@ impl ThreadView {
             .justify_end()
             .text_color(self.theme.fg_dim)
             .child(SharedString::from(
-                number.map(|number| number.to_string()).unwrap_or_default(),
+                number.map_or_default(|number| number.to_string()),
             ))
             .into_any_element()
     }
@@ -768,7 +773,7 @@ impl ThreadView {
         }
     }
 
-    fn stacked_row(&self, line: &diff::Line) -> AnyElement {
+    fn stacked_row(&self, line: &diff::Line, spans: Option<&Spans>) -> AnyElement {
         let metrics = &self.metrics;
         let sign = match line.kind {
             DiffLine::Added => "+",
@@ -784,32 +789,63 @@ impl ThreadView {
             .when_some(self.tint(line.kind), Styled::bg)
             .child(self.gutter(line.old))
             .child(self.gutter(line.new))
-            .child(
-                div()
-                    .text_color(match line.kind {
-                        DiffLine::Context => self.theme.fg_muted,
-                        kind => diff_color(&self.theme, kind),
-                    })
-                    .child(SharedString::from(format!("{sign} {}", line.text))),
-            )
+            .child(self.code_text(line.kind, &format!("{sign} "), &line.text, spans))
             .into_any_element()
     }
 
-    fn split_row(&self, row: &SplitRow<'_>) -> AnyElement {
+    /// A diff line's text after its `sign`: in the colours of its language
+    /// when that is known, the tint and the sign then telling the change.
+    fn code_text(
+        &self,
+        kind: DiffLine,
+        sign: &str,
+        text: &str,
+        spans: Option<&Spans>,
+    ) -> gpui::Div {
+        let theme = &self.theme;
+        let changed = match kind {
+            DiffLine::Context => theme.fg_muted,
+            kind => diff_color(theme, kind),
+        };
+        let shown = SharedString::from(format!("{sign}{text}"));
+        let Some(spans) = spans else {
+            return div().text_color(changed).child(shown);
+        };
+        let marked = HighlightStyle {
+            color: Some(changed),
+            ..HighlightStyle::default()
+        };
+        let mut highlights = vec![(0..sign.len(), marked)];
+        highlights.extend(
+            colors(theme, spans, text.len())
+                .into_iter()
+                .map(|(range, style)| (range.start + sign.len()..range.end + sign.len(), style)),
+        );
+        highlights.retain(|(range, _)| !range.is_empty());
+        let base = match kind {
+            DiffLine::Context => theme.fg_muted,
+            _ => theme.fg,
+        };
+        div()
+            .text_color(base)
+            .child(StyledText::new(shown).with_highlights(highlights))
+    }
+
+    fn split_row(&self, row: &SplitRow<'_>, spans: [Option<&Spans>; 2]) -> AnyElement {
         let metrics = &self.metrics;
         div()
             .flex_none()
             .w_full()
             .h(metrics.line_height_compact())
             .flex()
-            .child(self.half(row.left, true))
-            .child(self.half(row.right, false))
+            .child(self.half(row.left, true, spans[0]))
+            .child(self.half(row.right, false, spans[1]))
             .into_any_element()
     }
 
     /// One side of a split row; nothing where the other side has a line the
     /// side lacks.
-    fn half(&self, line: Option<&diff::Line>, old: bool) -> AnyElement {
+    fn half(&self, line: Option<&diff::Line>, old: bool, spans: Option<&Spans>) -> AnyElement {
         let theme = &self.theme;
         let mut half = div()
             .flex_1()
@@ -824,14 +860,7 @@ impl ThreadView {
             Some(line) => half
                 .when_some(self.tint(line.kind), Styled::bg)
                 .child(self.gutter(if old { line.old } else { line.new }))
-                .child(
-                    div()
-                        .text_color(match line.kind {
-                            DiffLine::Context => theme.fg_muted,
-                            kind => diff_color(theme, kind),
-                        })
-                        .child(SharedString::from(line.text.clone())),
-                ),
+                .child(self.code_text(line.kind, "", &line.text, spans)),
             None => half.bg(theme.surface),
         }
         .into_any_element()
@@ -938,6 +967,7 @@ diff --git a/src/lex.rs b/src/lex.rs
                     text: text.into(),
                     images: Vec::new(),
                     steer: false,
+                    from: None,
                 }),
             )
         };
@@ -1038,7 +1068,7 @@ diff --git a/src/lex.rs b/src/lex.rs
         view.read_with(cx, |view, _| assert!(!view.diff_panel.open));
         // The key works from the message box.
         view.update_in(cx, |view, window, cx| {
-            view.input_focus(cx).focus(window);
+            view.input_focus(cx).focus(window, cx);
         });
         cx.simulate_keystrokes(if cfg!(target_os = "macos") {
             "cmd-shift-b"
@@ -1303,6 +1333,7 @@ diff --git a/src/lex.rs b/src/lex.rs
                         text: "tidy the cli".into(),
                         images: Vec::new(),
                         steer: false,
+                        from: None,
                     }),
                 ),
                 record(32, ThreadEvent::TurnStarted(TurnStartedEvent {})),

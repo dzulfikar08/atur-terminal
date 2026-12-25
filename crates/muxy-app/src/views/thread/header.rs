@@ -4,7 +4,7 @@
 //! pane is narrow.
 
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Corner, Entity, Focusable, FontWeight,
+    Anchor, AnyElement, AppContext, ClickEvent, Context, Entity, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
@@ -240,7 +240,7 @@ impl ThreadView {
             InputEvent::Cancelled => view.cancel_rename(cx),
             InputEvent::Changed => {}
         });
-        input.focus_handle(cx).focus(window);
+        input.focus_handle(cx).focus(window, cx);
         self.renaming = Some(Rename {
             input,
             _subscription: subscription,
@@ -310,6 +310,7 @@ impl ThreadView {
             }
             (Phase::Open, AgentState::Blocked) => tr!("Waiting for approval"),
             (Phase::Open, AgentState::Done) if self.transcript.failed() => tr!("Failed"),
+            (Phase::Open, _) if self.background().is_some() => tr!("Running in the background"),
             (Phase::Open, AgentState::Done) => tr!("Done"),
             (Phase::Open, _) => tr!("Idle"),
         };
@@ -328,6 +329,8 @@ impl ThreadView {
                 row.when_some(self.place_chip(), ParentElement::child)
                     .when_some(self.origin_chip(cx), ParentElement::child)
             })
+            .children(self.family_chips(cx))
+            .children(self.pull_request_chips(fit, cx))
             .when(fit != Fit::Narrow, |row| {
                 row.when_some(self.link_chip(cx), ParentElement::child)
             })
@@ -425,7 +428,7 @@ impl ThreadView {
         clippy::too_many_arguments,
         reason = "One button: what it shows, says and does"
     )]
-    fn header_button(
+    pub(super) fn header_button(
         &self,
         id: &'static str,
         icon: Icon,
@@ -466,7 +469,7 @@ impl ThreadView {
     }
 
     /// `button` with `panel` floating under it while `menu` is open.
-    fn menu_around(
+    pub(super) fn menu_around(
         &self,
         menu: DraftMenu,
         button: AnyElement,
@@ -476,7 +479,7 @@ impl ThreadView {
         let mut wrapper = div().relative().flex_none().child(button);
         if self.draft.menu == Some(menu) {
             wrapper =
-                wrapper.child(self.draft_popover(panel(self, cx), (Corner::TopLeft, px(0.0))));
+                wrapper.child(self.draft_popover(panel(self, cx), (Anchor::TopLeft, px(0.0))));
         }
         wrapper.into_any_element()
     }
@@ -495,7 +498,7 @@ impl ThreadView {
                 Some(Icon::GitBranch),
                 SharedString::from(branch),
                 Self::branch_menu,
-                (Corner::TopLeft, px(0.0)),
+                (Anchor::TopLeft, px(0.0)),
                 cx,
             );
         }
@@ -503,14 +506,13 @@ impl ThreadView {
             SharedString::from(
                 self.place
                     .as_ref()
-                    .map(|place| place.folder.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|place| place.folder.clone()),
             )
         });
         div()
             .id("thread-branch")
             .debug_selector(|| "thread-branch".into())
-            .flex_shrink()
+            .flex_shrink_1()
             .min_w(px(0.0))
             .h(metrics.control_small())
             .px(metrics.spacing4())
@@ -616,7 +618,7 @@ impl ThreadView {
                 .relative()
                 .flex_none()
                 .child(wrapper)
-                .child(self.draft_popover(panel, (Corner::TopLeft, px(0.0))))
+                .child(self.draft_popover(panel, (Anchor::TopLeft, px(0.0))))
                 .into_any_element();
         }
         Some(wrapper)

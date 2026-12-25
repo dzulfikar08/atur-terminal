@@ -56,8 +56,8 @@ impl Default for UdpSettings {
     fn default() -> Self {
         Self {
             ports: 60001..=61000,
-            server_idle: Duration::from_secs(60 * 60),
-            client_idle: Duration::from_secs(5 * 60),
+            server_idle: Duration::from_hours(1),
+            client_idle: Duration::from_mins(5),
             connect_timeout: Duration::from_secs(3),
             host: None,
         }

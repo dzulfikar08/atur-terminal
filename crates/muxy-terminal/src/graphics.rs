@@ -106,7 +106,9 @@ impl Cache {
                     let rgba: Arc<[u8]> = match image.format()? {
                         ImageFormat::Rgba if data.len() == len => data.into(),
                         ImageFormat::Rgb if data.len() == len / 4 * 3 => data
-                            .chunks_exact(3)
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
                             .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
                             .collect(),
                         ImageFormat::Gray if data.len() == len / 4 => data
@@ -114,7 +116,9 @@ impl Cache {
                             .flat_map(|&gray| [gray, gray, gray, 255])
                             .collect(),
                         ImageFormat::GrayAlpha if data.len() == len / 2 => data
-                            .chunks_exact(2)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
                             .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
                             .collect(),
                         _ => continue,

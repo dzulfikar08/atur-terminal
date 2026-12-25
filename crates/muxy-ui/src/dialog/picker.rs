@@ -153,7 +153,7 @@ impl Chooser {
     async fn ask(&self, token: &str, cx: &mut AsyncApp) -> io::Result<Option<PathBuf>> {
         // Kept until the answer: dropping it detaches the dialog from the window.
         let parent = parent(cx).await;
-        let window = parent.as_ref().map(ToString::to_string).unwrap_or_default();
+        let window = parent.as_ref().map_or_default(ToString::to_string);
         let connection = crate::dbus::session().map_err(explain)?;
         let connection = connection.inner();
         let path =
@@ -230,7 +230,7 @@ fn selected(code: u32, mut results: HashMap<String, OwnedValue>) -> Option<PathB
 /// The identifier that attaches the dialog to the window in front.
 async fn parent(cx: &mut AsyncApp) -> Option<WindowIdentifier> {
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-    let window = cx.update(|cx| cx.active_window()).ok()??;
+    let window = cx.update(|cx| cx.active_window())?;
     let (window, display) = window
         .update(cx, |_, window, _| {
             let handle = HasWindowHandle::window_handle(window).ok()?.as_raw();

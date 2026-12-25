@@ -521,7 +521,7 @@ impl Webview {
 
 fn render_snapshot(snapshot: muxy_ui::webview::Snapshot) -> Option<gpui::RenderImage> {
     let pixels = image::RgbaImage::from_raw(snapshot.width, snapshot.height, snapshot.bgra)?;
-    Some(gpui::RenderImage::new([image::Frame::new(pixels)]))
+    Some(muxy_ui::bgra::render_image(pixels))
 }
 
 impl Drop for Webview {

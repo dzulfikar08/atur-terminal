@@ -129,7 +129,7 @@ impl QuickTerminalView {
     pub(crate) fn show_close_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_close = true;
         self.menu = None;
-        self.confirmation_focus.focus(window);
+        self.confirmation_focus.focus(window, cx);
         if let Some(terminal) = &self.terminal {
             terminal.update(cx, |pane, cx| pane.set_focused(false, cx));
         }
@@ -143,7 +143,7 @@ impl QuickTerminalView {
         cx: &mut Context<Self>,
     ) {
         self.menu = Some((position, 0));
-        self.menu_focus.focus(window);
+        self.menu_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -166,7 +166,7 @@ impl QuickTerminalView {
         if let Some(terminal) = &self.terminal {
             terminal.update(cx, |pane, cx| {
                 pane.set_focused(true, cx);
-                pane.focus.focus(window);
+                pane.focus.focus(window, cx);
             });
         }
     }

@@ -122,10 +122,10 @@ pub(super) fn tooltip(
 
 pub(super) fn picture(image: &PromptImage) -> Arc<gpui::Image> {
     let format = match image.media_type.as_str() {
-        "image/jpeg" => gpui::ImageFormat::Jpeg,
-        "image/gif" => gpui::ImageFormat::Gif,
-        "image/webp" => gpui::ImageFormat::Webp,
-        _ => gpui::ImageFormat::Png,
+        "image/jpeg" => gpui::ImageFormat::JPEG,
+        "image/gif" => gpui::ImageFormat::GIF,
+        "image/webp" => gpui::ImageFormat::WEBP,
+        _ => gpui::ImageFormat::PNG,
     };
     Arc::new(gpui::Image::from_bytes(format, image.data.clone()))
 }

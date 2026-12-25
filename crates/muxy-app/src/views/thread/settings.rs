@@ -4,7 +4,7 @@
 //! them from the next turn on.
 
 use gpui::{
-    AnyElement, AppContext, Context, Corner, InteractiveElement, IntoElement, ParentElement,
+    Anchor, AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, anchored, deferred, div, point,
     prelude::FluentBuilder, px,
 };
@@ -289,7 +289,7 @@ impl ThreadView {
             wrapper = wrapper.child(
                 deferred(
                     anchored()
-                        .anchor(Corner::BottomLeft)
+                        .anchor(Anchor::BottomLeft)
                         .offset(point(px(0.0), -metrics.spacing2()))
                         .snap_to_window_with_margin(px(8.0))
                         .child(self.menu_panel(&id, items(self), cx)),

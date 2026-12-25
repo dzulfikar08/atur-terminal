@@ -60,7 +60,7 @@ impl AppModel {
                 cx,
             )
         });
-        picker.focus_handle(cx).focus(window);
+        picker.focus_handle(cx).focus(window, cx);
         picker.update(cx, |picker, cx| {
             picker.set_status(PickerStatus::Loading(tr!("Reading T3 Code…")), cx);
         });

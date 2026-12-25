@@ -123,7 +123,7 @@ impl AppModel {
                     self.panels.placement(id).is_some() && panel.surface.view == view
                 });
             if live {
-                view.read(cx).focus.focus(window);
+                view.read(cx).focus.clone().focus(window, cx);
                 self.focus_requested = false;
             }
         }
@@ -641,7 +641,7 @@ impl AppModel {
         if let Some(pane) = pane {
             self.focus_pane(pane, cx);
         }
-        view.read(cx).focus.focus(window);
+        view.read(cx).focus.clone().focus(window, cx);
         self.focus_requested = false;
         if !in_overlay {
             let outside: Vec<_> = self
@@ -718,7 +718,7 @@ impl AppModel {
             opener.entity_id(),
             opener.read(cx).native.generation(),
         )?;
-        surface.view.read(cx).focus.focus(window);
+        surface.view.read(cx).focus.clone().focus(window, cx);
         self.show_webview_modal(
             Modal {
                 id: id.clone(),
@@ -826,10 +826,7 @@ impl AppModel {
                 {
                     return;
                 }
-                let Ok(reply) = view.update(cx, Webview::before_close) else {
-                    prevent = true;
-                    break;
-                };
+                let reply = view.update(cx, Webview::before_close);
                 if reply.recv().await.unwrap_or(true) {
                     prevent = true;
                     break;
@@ -1016,7 +1013,7 @@ fn surface_shortcuts(keymap: &muxy_app_core::settings::Keymap) -> Vec<gpui::Keys
                 .filter(|context| context.is_none() || **context == Some("WorkspaceTabs"))
                 .flat_map(|context| keymap.keys(shortcut.id, *context))
         })
-        .filter_map(|key| gpui::Keystroke::parse(&key).ok())
+        .filter_map(|key| muxy_ui::shortcuts::parse_keystroke(&key).ok())
         .collect()
 }
 
@@ -1104,7 +1101,7 @@ impl AppModel {
                         }
                         view.icon =
                             Some(crate::views::webview::PageIcon::Svg(std::sync::Arc::new(
-                                gpui::Image::from_bytes(gpui::ImageFormat::Svg, bytes),
+                                gpui::Image::from_bytes(gpui::ImageFormat::SVG, bytes),
                             )));
                         Value::Null
                     });
@@ -1303,7 +1300,7 @@ impl AppModel {
             cx,
         )?;
         let (completion, result) = async_channel::bounded(1);
-        surface.view.read(cx).focus.focus(window);
+        surface.view.read(cx).focus.clone().focus(window, cx);
         self.show_webview_modal(
             Modal {
                 id: id.clone(),

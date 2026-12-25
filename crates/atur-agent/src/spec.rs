@@ -87,7 +87,98 @@ pub struct AgentSpec {
     /// its `plan` permission mode, which wins over `access`; Codex asks for
     /// its `plan` collaboration mode with each turn.
     pub plan: bool,
+    /// An MCP server the agent gets beside the user's own. Not for ACP
+    /// agents.
+    pub tools: Option<ToolServer>,
 }
+
+/// An MCP server the agent starts and talks to over its standard input and
+/// output.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ToolServer {
+    /// Letters, digits, `-` and `_`.
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+    /// Shown in the agent's command line: no secrets.
+    pub env: Vec<(String, String)>,
+    /// Its tools that run without asking.
+    pub allowed: Vec<String>,
+    /// Its tools that ask every time: never allowed for a whole session,
+    /// and set to ask in Codex's configuration.
+    pub asked: Vec<String>,
+}
+
+impl ToolServer {
+    /// Claude Code's `--mcp-config`, which adds to the servers the user set
+    /// up unless `--strict-mcp-config` is given, and `--allowedTools`.
+    fn claude_args(&self) -> Vec<String> {
+        let env: serde_json::Map<String, serde_json::Value> = self
+            .env
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone().into()))
+            .collect();
+        let server = serde_json::json!({
+            "type": "stdio",
+            "command": self.program,
+            "args": self.args,
+            "env": env,
+        });
+        let config = serde_json::json!({ "mcpServers": { self.name.as_str(): server } });
+        let allowed: Vec<String> = self
+            .allowed
+            .iter()
+            .map(|tool| format!("mcp__{}__{tool}", self.name))
+            .collect();
+        vec![
+            "--mcp-config".to_owned(),
+            config.to_string(),
+            "--allowedTools".to_owned(),
+            allowed.join(","),
+        ]
+    }
+
+    /// Codex's `-c` overrides, which add one server to those of its
+    /// `config.toml`. A JSON string, or a list of them, reads the same in
+    /// TOML.
+    fn codex_args(&self) -> Vec<String> {
+        let text = |text: &str| serde_json::Value::from(text).to_string();
+        let env: Vec<String> = self
+            .env
+            .iter()
+            .map(|(name, value)| format!("{} = {}", text(name), text(value)))
+            .collect();
+        let mut settings = vec![
+            format!("command={}", text(&self.program)),
+            format!("args={}", serde_json::Value::from(self.args.clone())),
+            format!("env={{{}}}", env.join(", ")),
+            format!("tool_timeout_sec={}", TOOL_TIMEOUT.as_secs()),
+        ];
+        settings.extend(
+            self.allowed
+                .iter()
+                .map(|tool| format!("tools.{tool}.approval_mode=\"approve\"")),
+        );
+        settings.extend(
+            self.asked
+                .iter()
+                .map(|tool| format!("tools.{tool}.approval_mode=\"prompt\"")),
+        );
+        settings
+            .into_iter()
+            .flat_map(|setting| {
+                [
+                    "-c".to_owned(),
+                    format!("mcp_servers.{}.{setting}", self.name),
+                ]
+            })
+            .collect()
+    }
+}
+
+/// How long Codex waits for a tool, which may itself wait half an hour for
+/// other threads. Claude Code waits longer by itself.
+const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(31);
 
 impl std::fmt::Debug for AgentSpec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -108,6 +199,7 @@ impl std::fmt::Debug for AgentSpec {
             .field("fork", &self.fork)
             .field("access", &self.access)
             .field("plan", &self.plan)
+            .field("tools", &self.tools)
             .finish()
     }
 }
@@ -130,6 +222,7 @@ impl AgentSpec {
             fork: false,
             access: Access::default(),
             plan: false,
+            tools: None,
         }
     }
 
@@ -199,6 +292,15 @@ impl AgentSpec {
         Ok(())
     }
 
+    /// Claude Code's permission mode: plan mode wins over the access.
+    pub(crate) fn claude_mode(&self) -> &'static str {
+        if self.plan {
+            "plan"
+        } else {
+            self.access.claude_permission_mode()
+        }
+    }
+
     /// The full argument list: the spec's own arguments, then the adapter's.
     pub fn command_args(&self) -> Vec<String> {
         let mut args = self.args.clone();
@@ -219,14 +321,13 @@ impl AgentSpec {
                         "--permission-prompt-tool",
                         "stdio",
                         "--permission-mode",
-                        if self.plan {
-                            "plan"
-                        } else {
-                            self.access.claude_permission_mode()
-                        },
+                        self.claude_mode(),
                     ]
                     .map(str::to_owned),
                 );
+                if let Some(tools) = &self.tools {
+                    args.extend(tools.claude_args());
+                }
                 if let Some(model) = &self.model {
                     args.extend(["--model".to_owned(), model.clone()]);
                 }
@@ -248,7 +349,12 @@ impl AgentSpec {
                     }
                 }
             }
-            AgentKind::Codex => args.push("app-server".to_owned()),
+            AgentKind::Codex => {
+                args.push("app-server".to_owned());
+                if let Some(tools) = &self.tools {
+                    args.extend(tools.codex_args());
+                }
+            }
             AgentKind::Acp => {}
         }
         args
@@ -366,6 +472,47 @@ mod tests {
         spec.resume = Some("sess-1".to_owned());
         spec.resume_at = Some("--dangerously-skip-permissions".to_owned());
         assert!(spec.check_arguments().is_err());
+    }
+
+    #[test]
+    fn a_tool_server_is_added_to_the_users_own() {
+        let mut spec = AgentSpec::claude(PathBuf::from("/work"));
+        spec.tools = Some(ToolServer {
+            name: "atur".to_owned(),
+            program: "/Apps/Atur \"T\".app/atur-term".to_owned(),
+            args: vec!["mcp".to_owned()],
+            env: vec![("THREAD".to_owned(), "2a".to_owned())],
+            allowed: vec!["look".to_owned(), "read".to_owned()],
+            asked: vec!["merge".to_owned()],
+        });
+        let args = spec.command_args();
+        let after = |flag: &str| {
+            let index = args.iter().position(|arg| arg == flag);
+            index.and_then(|index| args.get(index + 1)).cloned()
+        };
+        let config: serde_json::Value =
+            serde_json::from_str(&after("--mcp-config").unwrap_or_default()).unwrap_or_default();
+        let server = &config["mcpServers"]["atur"];
+        assert_eq!(server["command"], "/Apps/Atur \"T\".app/atur-term");
+        assert_eq!(server["env"]["THREAD"], "2a");
+        assert_eq!(
+            after("--allowedTools").as_deref(),
+            Some("mcp__atur__look,mcp__atur__read")
+        );
+        assert!(!args.iter().any(|arg| arg == "--strict-mcp-config"));
+
+        spec.kind = AgentKind::Codex;
+        let args = spec.command_args();
+        assert_eq!(args[..2], ["app-server", "-c"]);
+        for setting in [
+            r#"mcp_servers.atur.command="/Apps/Atur \"T\".app/atur-term""#,
+            r#"mcp_servers.atur.args=["mcp"]"#,
+            r#"mcp_servers.atur.env={"THREAD" = "2a"}"#,
+            r#"mcp_servers.atur.tools.look.approval_mode="approve""#,
+            r#"mcp_servers.atur.tools.merge.approval_mode="prompt""#,
+        ] {
+            assert!(args.iter().any(|arg| arg == setting), "{setting}: {args:?}");
+        }
     }
 
     #[test]

@@ -296,6 +296,9 @@ fn a_restart_comes_before_the_records() {
                     commands: Vec::new(),
                     origin: None,
                     pending_questions: Vec::new(),
+                    background: muxy_protocol::BackgroundEvent::default(),
+                    family: None,
+                    held: None,
                 },
                 records: vec![ThreadRecord {
                     seq: first,
@@ -687,6 +690,9 @@ fn thread_lists_are_limited() {
         title,
         updated: 1,
         state: AgentState::Working,
+        background: 0,
+        parent: None,
+        pull_request: None,
     };
     let reply = |threads: Vec<ThreadListing>| {
         Message::Reply {
@@ -834,11 +840,19 @@ fn origins_read_across_builds() -> Result<(), Box<dyn Error>> {
         commands: Vec::new(),
         origin: None,
         pending_questions: Vec::new(),
+        background: muxy_protocol::BackgroundEvent::default(),
+        family: None,
+        held: None,
     };
-    // Fields 0 to 12: the questions that follow the origin are always
-    // written, and so is an empty origin as null.
-    let older = minicbor::to_vec(&info)?;
-    assert_eq!(older[0], 0x80 + 13);
+    // Fields 0 to 13: the questions and the background work that follow the
+    // origin are always written, and so is an empty origin as null.
+    let current = minicbor::to_vec(&info)?;
+    assert_eq!(current[0], 0x80 + 14);
+    // A build before background work wrote fields 0 to 12 and reads as none.
+    let nothing = [0x82, 0x00, 0x80];
+    assert!(current.ends_with(&nothing));
+    let mut older = vec![0x80 + 13];
+    older.extend_from_slice(&current[1..current.len() - nothing.len()]);
     assert_eq!(minicbor::decode::<ThreadInfo>(&older)?, info);
     // A build before questions wrote fields 0 to 11 (the origin last, null
     // when there is none) and reads as no questions.
@@ -851,8 +865,9 @@ fn origins_read_across_builds() -> Result<(), Box<dyn Error>> {
     };
     let bytes = minicbor::to_vec(&marked)?;
     assert_eq!(minicbor::decode::<ThreadInfo>(&bytes)?, marked);
-    // The questions (an empty array) follow the origin.
-    assert!(bytes[..bytes.len() - 1].ends_with(&expected));
+    // The questions (an empty array) and the background work follow the
+    // origin.
+    assert!(bytes[..bytes.len() - 1 - nothing.len()].ends_with(&expected));
 
     let start = StartThread {
         plan: false,
@@ -952,6 +967,9 @@ fn opened_marked(origin: muxy_protocol::ThreadOrigin) -> Result<(), ErrorCode> {
                 commands: Vec::new(),
                 origin: Some(origin),
                 pending_questions: Vec::new(),
+                background: muxy_protocol::BackgroundEvent::default(),
+                family: None,
+                held: None,
             },
             records: Vec::new(),
             more_before: false,
@@ -1293,6 +1311,70 @@ fn an_agent_option_without_plan_support_reads_as_none() -> Result<(), Box<dyn Er
         minicbor::decode::<AgentOption>(&minicbor::to_vec(&on)?)?,
         on
     );
+    Ok(())
+}
+
+#[test]
+fn background_tasks_reach_peers_before_and_after_them() -> Result<(), Box<dyn Error>> {
+    use muxy_protocol::{BackgroundEvent, BackgroundTask, MAX_BACKGROUND_TASKS, ToolKind};
+    let task = BackgroundTask {
+        id: "b1".to_owned(),
+        kind: ToolKind::Command,
+        title: "Run the tests".to_owned(),
+    };
+    let event = ThreadEvent::Background(BackgroundEvent {
+        count: 1,
+        tasks: vec![task.clone()],
+    });
+    // [31, [count, [[id, kind, title]]]]
+    let bytes = minicbor::to_vec(&event)?;
+    let mut expected = Vec::new();
+    Encoder::new(&mut expected)
+        .array(2)?
+        .u32(31)?
+        .array(2)?
+        .u32(1)?
+        .array(1)?
+        .array(3)?
+        .str("b1")?
+        .u32(0)?
+        .str("Run the tests")?;
+    assert_eq!(bytes, expected);
+    assert_eq!(minicbor::decode::<ThreadEvent>(&bytes)?, event);
+    let check = |count: u32, tasks: usize| {
+        muxy_protocol::validate_background(&BackgroundEvent {
+            count,
+            tasks: vec![task.clone(); tasks],
+        })
+    };
+    assert_eq!(check(100, MAX_BACKGROUND_TASKS), Ok(()));
+    assert_eq!(
+        check(100, MAX_BACKGROUND_TASKS + 1),
+        Err(ErrorCode::BadRequest)
+    );
+    assert_eq!(check(1, 2), Err(ErrorCode::BadRequest));
+    Ok(())
+}
+
+#[test]
+fn a_listing_without_background_work_reads_as_none() -> Result<(), Box<dyn Error>> {
+    use muxy_protocol::{AgentProvider, AgentState, ProjectId, ThreadListing};
+    let new = ThreadListing {
+        session: session(),
+        project: ProjectId::from_u128(1),
+        provider: AgentProvider::Claude,
+        title: "t".to_owned(),
+        updated: 1,
+        state: AgentState::Idle,
+        background: 0,
+        parent: None,
+        pull_request: None,
+    };
+    // A server from before the field sends the same array without its end.
+    let mut old = minicbor::to_vec(&new)?;
+    assert_eq!((old[0], old.pop()), (0x87, Some(0)));
+    old[0] = 0x86;
+    assert_eq!(minicbor::decode::<ThreadListing>(&old)?, new);
     Ok(())
 }
 

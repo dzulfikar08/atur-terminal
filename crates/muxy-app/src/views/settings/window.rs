@@ -67,7 +67,7 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        view.read(cx).focus.focus(window);
+        view.read(cx).focus.clone().focus(window, cx);
         let events = cx.subscribe_in(&view, window, |root: &mut Self, _, event, window, cx| {
             root.handle_event(event, window, cx);
         });
@@ -131,17 +131,21 @@ impl SettingsWindow {
         }
     }
 
-    pub(crate) fn focus(&self, window: &mut Window, cx: &Context<Self>) {
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.overlay {
-            Some(SettingsOverlay::Themes { picker, .. }) => picker.focus_handle(cx).focus(window),
-            Some(SettingsOverlay::Fonts { picker, .. }) => picker.focus_handle(cx).focus(window),
+            Some(SettingsOverlay::Themes { picker, .. }) => {
+                picker.focus_handle(cx).focus(window, cx);
+            }
+            Some(SettingsOverlay::Fonts { picker, .. }) => {
+                picker.focus_handle(cx).focus(window, cx);
+            }
             Some(SettingsOverlay::Languages { picker, .. }) => {
-                picker.focus_handle(cx).focus(window);
+                picker.focus_handle(cx).focus(window, cx);
             }
             Some(SettingsOverlay::Providers { picker, .. }) => {
-                picker.focus_handle(cx).focus(window);
+                picker.focus_handle(cx).focus(window, cx);
             }
-            None => self.view.read(cx).focus.focus(window),
+            None => self.view.read(cx).focus.clone().focus(window, cx),
         }
     }
 
@@ -280,7 +284,7 @@ impl SettingsWindow {
                 _ => (),
             },
         ));
-        picker.focus_handle(cx).focus(window);
+        picker.focus_handle(cx).focus(window, cx);
         self.overlay = Some(SettingsOverlay::Providers {
             picker,
             source: request,
@@ -328,7 +332,7 @@ impl SettingsWindow {
                 _ => (),
             },
         ));
-        picker.focus_handle(cx).focus(window);
+        picker.focus_handle(cx).focus(window, cx);
         self.overlay = Some(SettingsOverlay::Providers {
             picker,
             source: request,
@@ -387,7 +391,7 @@ impl SettingsWindow {
                 _ => (),
             },
         ));
-        picker.focus_handle(cx).focus(window);
+        picker.focus_handle(cx).focus(window, cx);
         self.overlay = Some(SettingsOverlay::Providers {
             picker,
             source: request,
@@ -445,7 +449,7 @@ impl SettingsWindow {
                 _ => (),
             },
         ));
-        picker.focus_handle(cx).focus(window);
+        picker.focus_handle(cx).focus(window, cx);
         self.overlay = Some(SettingsOverlay::Providers {
             picker,
             source: request,
@@ -527,7 +531,7 @@ impl SettingsWindow {
                 _ => (),
             },
         ));
-        picker.focus_handle(cx).focus(window);
+        picker.focus_handle(cx).focus(window, cx);
         self.overlay = Some(SettingsOverlay::Providers {
             picker,
             source: request,

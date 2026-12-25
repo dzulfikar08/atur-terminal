@@ -3,20 +3,27 @@
 //! the thread.
 
 mod attachments;
+mod background;
 mod completion;
 mod diff;
 mod diff_panel;
 mod draft;
 mod draft_actions;
+mod family;
 mod find;
 mod header;
+mod highlight;
+mod inline;
+mod markdown;
 mod message;
 mod meter;
 mod plan;
+mod pull_requests;
 mod question;
 mod queue;
 mod quotes;
 mod rewind;
+mod rich;
 mod settings;
 pub(crate) mod transcript;
 
@@ -41,12 +48,12 @@ use muxy_protocol::{
 };
 use muxy_ui::components::ButtonInteraction;
 use muxy_ui::icon::Icon;
-use muxy_ui::selectable_text::{SelectableText, Selection, Selector};
+use muxy_ui::selectable_text::{Selection, Selector};
 use muxy_ui::text_input::{InputStyle, TextInput};
 use muxy_ui::theme::{Metrics, Theme};
 use muxy_ui::{components::IconGlyph, tr};
 
-use transcript::{Answer, Block, DiffLine, Entry, Holder, Reply, Tone, Transcript};
+use transcript::{Answer, DiffLine, Entry, Holder, Reply, Tone, Transcript};
 
 actions!(
     thread,
@@ -106,8 +113,9 @@ pub(crate) enum ThreadViewEvent {
     /// The new-thread card's reveal button: the thread's folder in the file
     /// manager.
     RevealFolder,
-    /// The diff panel's Open in editor: a file of the thread's folder, at
-    /// the line of its first change.
+    /// A file a reply links to, or the diff panel's Open in editor, at the
+    /// line named or of its first change. The agent wrote the path, so it is
+    /// only ever shown, never run.
     OpenFile {
         path: std::path::PathBuf,
         line: Option<u32>,
@@ -130,6 +138,9 @@ pub(crate) enum ThreadViewEvent {
     Relocated(std::path::PathBuf),
     /// A fork of this thread started: the app shows the new thread.
     Forked(SessionInfo),
+    /// A chip or menu named another thread of this computer: the app shows
+    /// it.
+    ShowThread(SessionId),
 }
 
 /// What the origin chip says on hover: how the automation was triggered.
@@ -248,6 +259,8 @@ pub(crate) struct ThreadView {
     question: Option<question::QuestionForm>,
     /// The text selected in the transcript.
     selection: Selection,
+    /// The parsed Markdown of the replies and plans drawn so far.
+    documents: RefCell<HashMap<usize, markdown::Document>>,
     /// Takes focus when the transcript text is pressed, so Copy reaches it.
     reading: FocusHandle,
     /// The queued prompt whose text the message box edits; sending saves it.
@@ -274,6 +287,8 @@ pub(crate) struct ThreadView {
     requested: Option<muxy_protocol::ThreadSettings>,
     /// The diff panel beside the conversation.
     diff_panel: diff_panel::DiffPanel,
+    /// The thread's pull requests, for the header.
+    pulls: pull_requests::Pulls,
     /// The new-thread screen's project card.
     project_card: draft::ProjectCard,
     /// The choices of the new-thread screen (checkout, branch, commit), also
@@ -283,6 +298,9 @@ pub(crate) struct ThreadView {
     renaming: Option<header::Rename>,
     /// Entries shown in full: tool output, reasoning, diffs, images.
     expanded: HashSet<usize>,
+    /// Replies shown past their first step of lines, by entry: how many more
+    /// steps were asked for.
+    unfolded: HashMap<usize, usize>,
     /// The work runs unfolded, by their first entry.
     open_works: HashSet<usize>,
     /// Images read so far, by hash and whether it is the thumbnail. Filled
@@ -321,6 +339,7 @@ impl Focusable for ThreadView {
 }
 
 impl ThreadView {
+    #[allow(clippy::too_many_lines, reason = "Every field, set once")]
     pub(crate) fn new(
         server: ServerId,
         project: ProjectId,
@@ -397,6 +416,7 @@ impl ThreadView {
             copied_reset: None,
             sending_quotes: Vec::new(),
             selection: Selection::default(),
+            documents: RefCell::default(),
             reading: cx.focus_handle(),
             preparing: 0,
             editing: None,
@@ -410,10 +430,12 @@ impl ThreadView {
             menu: None,
             requested: None,
             diff_panel: diff_panel::DiffPanel::default(),
+            pulls: pull_requests::Pulls::default(),
             project_card: draft::ProjectCard::default(),
             draft: draft_actions::Draft::default(),
             renaming: None,
             expanded: HashSet::new(),
+            unfolded: HashMap::new(),
             open_works: HashSet::new(),
             pictures: RefCell::default(),
             busy: None,
@@ -654,15 +676,24 @@ impl ThreadView {
                     .unwrap_or_else(PoisonError::into_inner)
                     .take();
                 self.link = Some(link);
+                self.ask_pull_requests(false, cx);
             }
             Incoming::Opened(Err(error)) => self.phase = Phase::Failed(error),
             Incoming::Stream(ThreadStreamEvent::Records(records)) => {
                 // The agent may have changed files: the header's branch and
                 // changes are read again.
-                if records.iter().any(|record| {
+                let finished = records.iter().any(|record| {
                     matches!(record.event, muxy_protocol::ThreadEvent::TurnFinished(_))
-                }) {
+                });
+                if finished {
                     cx.emit(ThreadViewEvent::TurnFinished);
+                }
+                // The agent may have opened or pushed a pull request.
+                let linked = records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::PullRequests(_))
+                });
+                if linked || finished {
+                    self.pull_requests_changed(linked, cx);
                 }
                 if let Some(last) = self.take_records(records)
                     && let Some(link) = &self.link
@@ -711,6 +742,7 @@ impl ThreadView {
         // A plain catch-up keeps the entries, and so what was expanded.
         if !caught_up || opened.restart.is_some() {
             self.expanded.clear();
+            self.unfolded.clear();
             self.open_works.clear();
         }
         self.records.last().map(|record| record.seq)
@@ -733,6 +765,7 @@ impl ThreadView {
             let questions = self.transcript.pending_questions().to_vec();
             self.rebuild(pending, questions);
             self.expanded.clear();
+            self.unfolded.clear();
             self.open_works.clear();
             self.rewinding = None;
             return Some(last);
@@ -763,6 +796,8 @@ impl ThreadView {
         transcript.set_pending(pending);
         transcript.set_pending_questions(questions);
         self.transcript = transcript;
+        self.documents.borrow_mut().clear();
+        self.selection.unhover();
         // Entries may have moved.
         self.selection.clear();
         self.copied = None;
@@ -1173,6 +1208,7 @@ fn same_theme(a: &Theme, b: &Theme) -> bool {
     ]
     .iter()
     .all(|(left, right)| left == right)
+        && a.syntax == b.syntax
 }
 
 /// Whether the agent's own interface can continue a thread (`claude
@@ -1309,35 +1345,40 @@ impl ThreadView {
                 .then_some((index, 0)),
         );
         let body = match entry {
-            Entry::Prompt(text) => div()
-                .group(find::group(index))
-                .flex()
-                .flex_col()
-                .items_end()
-                .pt(metrics.spacing5())
-                .child(
-                    div()
-                        .max_w(relative(0.85))
-                        .px(metrics.spacing7())
-                        .py(metrics.spacing5())
-                        .rounded(metrics.radius_lg())
-                        .bg(theme.surface)
-                        .text_color(theme.fg)
-                        .child(self.prompt_body(index, text, &selector)),
-                )
-                .child(self.message_actions(index, text, true, cx)),
+            Entry::Prompt(text) => {
+                let from = self.transcript.sender(index);
+                div()
+                    .group(find::group(index))
+                    .flex()
+                    .flex_col()
+                    // The user's words are on the right, other threads' on the left.
+                    .when(from.is_none(), Styled::items_end)
+                    .when(from.is_some(), Styled::items_start)
+                    .pt(metrics.spacing5())
+                    .child(
+                        div()
+                            .max_w(relative(0.85))
+                            .px(metrics.spacing7())
+                            .py(metrics.spacing5())
+                            .rounded(metrics.radius_lg())
+                            .text_color(theme.fg)
+                            .when(from.is_none(), |bubble| bubble.bg(theme.surface))
+                            .when(from.is_some(), |bubble| {
+                                bubble.border_1().border_color(theme.border)
+                            })
+                            .when_some(from, |bubble, from| {
+                                bubble.child(self.sender_heading(index, from, cx))
+                            })
+                            .child(self.prompt_body(index, text, &selector)),
+                    )
+                    .child(self.message_actions(index, text, true, cx))
+            }
             Entry::Reply(text) => {
-                let mut column = div().flex().flex_col().gap(metrics.spacing5());
-                for (block_index, block) in transcript::blocks(text).into_iter().enumerate() {
-                    column = column.child(match block {
-                        Block::Prose(prose) => {
-                            self.prose(prose, &format!("{index}.{block_index}"), &selector)
-                        }
-                        Block::Code(code) => {
-                            self.code_block(index, block_index, code, &selector, cx)
-                        }
-                    });
-                }
+                let column = div()
+                    .flex()
+                    .flex_col()
+                    .gap(metrics.spacing5())
+                    .children(self.markdown(index, text, &selector, cx));
                 div()
                     .group(find::group(index))
                     .flex()
@@ -1366,7 +1407,7 @@ impl ThreadView {
             }
             Entry::Tool(tool) => {
                 let status = match tool.ok {
-                    None => IconGlyph::new(Icon::Stop, metrics.icon_sm(), theme.fg_dim),
+                    None => IconGlyph::new(Icon::Clock, metrics.icon_sm(), theme.warning),
                     Some(true) => IconGlyph::new(Icon::Check, metrics.icon_sm(), theme.diff_add),
                     Some(false) => IconGlyph::new(Icon::CircleX, metrics.icon_sm(), theme.danger),
                 };
@@ -1599,11 +1640,19 @@ impl ThreadView {
                 .gap(metrics.spacing4())
                 .text_size(self.rel(11.0))
                 .text_color(match tone {
-                    Tone::Info => theme.fg_dim,
+                    // Muted, not dim: who sent a message, and what was
+                    // delegated, must stay readable on the light theme.
+                    Tone::Info => theme.fg_muted,
                     Tone::Warning => theme.warning,
                     Tone::Error => theme.danger,
                 })
-                .child(SharedString::from(text.clone()))
+                // Wraps in the column: a long warning is the thing to read.
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .flex_1()
+                        .child(SharedString::from(text.clone())),
+                )
                 .when(self.offers_undo(index), |row| {
                     row.child(self.button(
                         "rewind-undo",
@@ -1714,6 +1763,14 @@ impl ThreadView {
             .to_string()
         };
         let (first, last) = (work.first, work.last);
+        let (failed, unfinished) = self.transcript.entries()[first..=last].iter().fold(
+            (0, 0),
+            |(failed, unfinished), entry| match entry {
+                Entry::Tool(tool) if tool.ok == Some(false) => (failed + 1, unfinished),
+                Entry::Tool(tool) if tool.ok.is_none() => (failed, unfinished + 1),
+                _ => (failed, unfinished),
+            },
+        );
         div()
             .id(SharedString::from(format!("thread-work-{first}")))
             .flex()
@@ -1729,6 +1786,31 @@ impl ThreadView {
             } else {
                 tr!("· %lld steps", count(work.steps()))
             }))
+            // What went wrong, or is not over, must show without opening it.
+            .when(failed > 0, |row| {
+                row.child(div().text_color(theme.fg_dim).child("·"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(metrics.spacing1())
+                            .text_color(theme.danger)
+                            .child(IconGlyph::new(Icon::CircleX, metrics.icon_xs(), theme.danger))
+                            .child(tr!("%lld failed", count(failed))),
+                    )
+            })
+            .when(unfinished > 0, |row| {
+                row.child(div().text_color(theme.fg_dim).child("·"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(metrics.spacing1())
+                            .text_color(theme.warning)
+                            .child(IconGlyph::new(Icon::Clock, metrics.icon_xs(), theme.warning))
+                            .child(tr!("%lld still running", count(unfinished))),
+                    )
+            })
             .child(IconGlyph::new(
                 if open {
                     Icon::ChevronDown
@@ -1738,110 +1820,6 @@ impl ThreadView {
                 metrics.icon_xs(),
                 theme.fg_dim,
             ))
-    }
-
-    /// A reply's prose as markdown: headings, lists, quotes, rules, and
-    /// bold and code inside lines.
-    fn prose(&self, text: &str, key: &str, selector: &Selector) -> AnyElement {
-        let (theme, metrics) = (&self.theme, &self.metrics);
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap(metrics.spacing3())
-            .text_color(theme.fg);
-        for (at, line) in transcript::lines(text).into_iter().enumerate() {
-            let key = format!("{key}.{at}");
-            column = column.child(match line {
-                transcript::Line::Heading(level, text) => div()
-                    .pt(metrics.spacing3())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(level <= 2, |heading| heading.text_size(self.rel(13.0)))
-                    .child(self.styled(key, text, selector)),
-                transcript::Line::Bullet(indent, text) => {
-                    self.list_item(indent, SharedString::from("•"), key, text, selector)
-                }
-                transcript::Line::Numbered(indent, number, text) => self.list_item(
-                    indent,
-                    SharedString::from(format!("{number}.")),
-                    key,
-                    text,
-                    selector,
-                ),
-                transcript::Line::Quote(text) => div()
-                    .pl(metrics.spacing5())
-                    .border_l_2()
-                    .border_color(theme.border)
-                    .text_color(theme.fg_muted)
-                    .child(self.styled(key, text, selector)),
-                transcript::Line::Rule => div().my(metrics.spacing3()).h(px(1.0)).bg(theme.border),
-                transcript::Line::Blank => div().h(metrics.spacing2()),
-                transcript::Line::Text(text) => div().child(self.styled(key, text, selector)),
-            });
-        }
-        column.into_any_element()
-    }
-
-    fn list_item(
-        &self,
-        indent: usize,
-        marker: SharedString,
-        key: String,
-        text: &str,
-        selector: &Selector,
-    ) -> gpui::Div {
-        let (theme, metrics) = (&self.theme, &self.metrics);
-        let indent = f32::from(u16::try_from(indent.min(12)).unwrap_or(12));
-        // Copied with other blocks, an item keeps its marker as Markdown.
-        let copy_prefix = if marker.as_ref() == "•" {
-            SharedString::from("- ")
-        } else {
-            SharedString::from(format!("{marker} "))
-        };
-        div()
-            .flex()
-            .gap(metrics.spacing3())
-            .pl(metrics.scaled(6.0 * indent))
-            .child(
-                div()
-                    .flex_none()
-                    .min_w(metrics.scaled(14.0))
-                    .text_color(theme.fg_dim)
-                    .child(marker),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(self.styled(key, text, selector).copy_prefix(copy_prefix)),
-            )
-    }
-
-    /// A line with `**bold**` and `` `code` `` shown as such.
-    fn styled(&self, key: String, text: &str, selector: &Selector) -> SelectableText {
-        let (text, styles) = transcript::inline(text);
-        let theme = &self.theme;
-        let code: gpui::Hsla = theme.surface;
-        let code_text: gpui::Hsla = theme.accent;
-        let highlights: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> = styles
-            .into_iter()
-            .map(|(range, style)| {
-                let style = match style {
-                    transcript::Inline::Bold => gpui::HighlightStyle {
-                        font_weight: Some(FontWeight::SEMIBOLD),
-                        ..gpui::HighlightStyle::default()
-                    },
-                    transcript::Inline::Code => gpui::HighlightStyle {
-                        background_color: Some(code),
-                        color: Some(code_text),
-                        ..gpui::HighlightStyle::default()
-                    },
-                };
-                (range, style)
-            })
-            .collect();
-        let marks = self.find_marks(&text);
-        let highlights = gpui::combine_highlights(highlights, marks).collect();
-        selector.text(key, text, highlights)
     }
 
     /// A prompt as the user wrote it, except that `>` lines show as quotes.
@@ -1872,6 +1850,7 @@ impl ThreadView {
     /// What the selectable blocks of this view share.
     fn selector(&self, cx: &mut Context<Self>) -> Selector {
         let view = cx.entity();
+        let links = view.clone();
         Selector::new(
             self.selection.clone(),
             self.theme.accent.opacity(0.3),
@@ -1882,12 +1861,15 @@ impl ThreadView {
                     // message box.
                     if view.selection.is_caret() {
                         view.selection.clear();
-                        view.input_focus(cx).focus(window);
+                        view.input_focus(cx).focus(window, cx);
                     }
                     cx.notify();
                 });
             },
         )
+        .on_link(move |target, _, cx| {
+            links.update(cx, |view, cx| view.open_link(target, cx));
+        })
     }
 
     /// Monospaced text of which the mouse selects.
@@ -1896,49 +1878,6 @@ impl ThreadView {
             .font_family(muxy_ui::font::monospace())
             .text_size(self.rel(11.0))
             .child(selector.text(key, text.to_owned(), self.find_marks(text)))
-    }
-
-    /// A fenced code block of a reply, with a button that copies it.
-    fn code_block(
-        &self,
-        entry: usize,
-        block: usize,
-        code: &str,
-        selector: &Selector,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (theme, metrics) = (&self.theme, &self.metrics);
-        let (shown, left) = first_lines(code, MAX_LINES);
-        let copied = code.to_owned();
-        div()
-            .relative()
-            .p(metrics.spacing5())
-            .rounded(metrics.radius_md())
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.border)
-            .child(self.mono_text(shown, format!("{entry}.{block}"), selector))
-            .when(left > 0, |code| code.child(self.more_line(left)))
-            .child(
-                div()
-                    .id(SharedString::from(format!("thread-copy-{entry}-{block}")))
-                    // The text under it must not take the click.
-                    .occlude()
-                    .absolute()
-                    .top(metrics.spacing3())
-                    .right(metrics.spacing3())
-                    .px(metrics.spacing3())
-                    .rounded(metrics.radius_sm())
-                    .text_size(self.rel(10.0))
-                    .text_color(theme.fg_dim)
-                    .cursor_pointer()
-                    .hover(|button| button.bg(theme.hover).text_color(theme.fg))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
-                    }))
-                    .child(tr!("Copy")),
-            )
-            .into_any_element()
     }
 
     /// An image at a size known before it loads, so the list's heights
@@ -2043,7 +1982,7 @@ impl ThreadView {
                 match read {
                     // Named by its content: good whichever connection read it.
                     Ok(bytes) => {
-                        let image = gpui::Image::from_bytes(gpui::ImageFormat::Webp, bytes);
+                        let image = gpui::Image::from_bytes(gpui::ImageFormat::WEBP, bytes);
                         pictures.insert(key, Picture::Ready(Arc::new(image)));
                     }
                     // A failure on an older connection asks again on this one.
@@ -2199,7 +2138,7 @@ impl ThreadView {
         Some(
             div()
                 .id("thread-link")
-                .flex_shrink()
+                .flex_shrink_1()
                 .min_w(px(0.0))
                 .max_w(metrics.scaled(360.0))
                 .h(metrics.control_medium())
@@ -2261,7 +2200,7 @@ impl ThreadView {
         Some(
             div()
                 .id("thread-origin")
-                .flex_shrink()
+                .flex_shrink_1()
                 .min_w(px(0.0))
                 .max_w(metrics.scaled(300.0))
                 .h(metrics.control_medium())
@@ -2437,7 +2376,7 @@ impl ThreadView {
                     .gap(metrics.spacing4())
                     .child(self.button(
                         "allow",
-                        tr!("Allow"),
+                        tr!("Allow once"),
                         true,
                         decide(AgentDecision::Allow),
                         cx,
@@ -2749,6 +2688,8 @@ impl ThreadView {
                     .bg(theme.surface)
                     .children(self.completion_list(cx))
                     .children(self.rewind_panel(cx))
+                    .children(self.background_row())
+                    .children(self.held_row(cx))
                     .children(self.queue_panel(cx))
                     .children(self.quotes_row(cx))
                     .children(self.attachments_row(cx))
@@ -2830,7 +2771,20 @@ impl Render for ThreadView {
                 .flex_col()
                 .children(self.earlier_button(cx))
                 .children(self.find_bar(cx))
-                .child(div().flex_1().min_h(px(0.0)).child(list))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .relative()
+                        .child(list)
+                        .children(self.link_hint(cx)),
+                )
+                // Scrolling moves the link from under the pointer.
+                .on_scroll(cx.listener(|view, _, _, cx| {
+                    if view.selection.unhover() {
+                        cx.notify();
+                    }
+                }))
                 // Selected text can be quoted from a pill at its end.
                 .children(self.quote_pill(cx))
                 // Selected text copies when the transcript has focus.
@@ -2839,7 +2793,7 @@ impl Render for ThreadView {
                 .on_action(cx.listener(|view, _: &CopySelection, _, cx| view.copy_selection(cx)))
                 .on_action(cx.listener(|view, _: &ClearSelection, window, cx| {
                     view.selection.clear();
-                    view.input_focus(cx).focus(window);
+                    view.input_focus(cx).focus(window, cx);
                     cx.notify();
                 }))
                 .on_mouse_down(
@@ -2963,6 +2917,7 @@ mod tests {
                 text: text.into(),
                 images: Vec::new(),
                 steer: false,
+                from: None,
             }),
         )
     }
@@ -2998,6 +2953,9 @@ mod tests {
                 commands: Vec::new(),
                 origin: None,
                 pending_questions: Vec::new(),
+                background: muxy_protocol::BackgroundEvent::default(),
+                family: None,
+                held: None,
             },
             records,
             more_before: true,
@@ -3390,6 +3348,50 @@ mod tests {
                 Some("Nightly check")
             );
             assert!(view.origin_chip(cx).is_some());
+        });
+    }
+
+    /// The header names the parent and counts each child once, whether the
+    /// server or the records told of it.
+    #[gpui::test]
+    fn the_header_shows_the_threads_around_a_thread(cx: &mut TestAppContext) {
+        let named = |id: u64, title: &str| muxy_protocol::ThreadRef {
+            session: SessionId::new(id).expect("an ID"),
+            title: title.into(),
+        };
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.opened(opened(vec![prompt(4, "a")], None, Vec::new()));
+            assert!(view.family_chips(cx).is_empty());
+            let mut inside = opened(vec![prompt(4, "a")], None, Vec::new());
+            inside.info.family = Some(muxy_protocol::ThreadFamily {
+                parent: Some(named(7, "Release")),
+                children: vec![named(8, "Tests")],
+            });
+            view.opened(inside);
+            view.take_records(vec![
+                record(5, ThreadEvent::Delegated(named(8, "Tests"))),
+                record(6, ThreadEvent::Delegated(named(9, "Docs"))),
+            ]);
+            assert_eq!(view.family_chips(cx).len(), 2);
+            assert_eq!(
+                view.child_threads(),
+                [&named(8, "Tests"), &named(9, "Docs")]
+            );
+
+            // What waits for the user shows until the records say it no
+            // longer does.
+            assert!(view.held_row(cx).is_none());
+            let mut stopped = opened(vec![prompt(4, "a")], None, Vec::new());
+            stopped.info.held = Some(muxy_protocol::Held {
+                reason: muxy_protocol::HeldReason::Stopped,
+                waiting: 1,
+            });
+            view.opened(stopped);
+            assert!(view.held_row(cx).is_some());
+            let nothing = muxy_protocol::HeldEvent { held: None };
+            view.take_records(vec![record(7, ThreadEvent::Held(nothing))]);
+            assert!(view.held_row(cx).is_none());
         });
     }
 

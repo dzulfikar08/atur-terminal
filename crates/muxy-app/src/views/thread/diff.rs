@@ -4,6 +4,7 @@
 
 use std::cell::OnceCell;
 
+use super::highlight::{Lang, Spans, State, tokenize_line};
 use super::transcript::DiffLine;
 
 /// One line of a hunk. `kind` is `Added`, `Removed` or `Context`.
@@ -23,6 +24,32 @@ pub(crate) struct Hunk {
     /// The `@@ … @@` line as written.
     pub(crate) header: String,
     pub(crate) lines: Vec<Line>,
+    /// The colours of each line's code, read when first drawn.
+    colors: OnceCell<Vec<Spans>>,
+}
+
+impl Hunk {
+    /// The code colours of `line`, one of this hunk's. The old and the new
+    /// file are read apart, so a removed line's open comment or string does
+    /// not run into the added ones.
+    pub(crate) fn colors(&self, lang: Lang, line: &Line) -> Option<&Spans> {
+        let colors = self.colors.get_or_init(|| {
+            let (mut old, mut new) = (State::default(), State::default());
+            self.lines
+                .iter()
+                .map(|line| match line.kind {
+                    DiffLine::Removed => tokenize_line(lang, &line.text, &mut old),
+                    DiffLine::Added => tokenize_line(lang, &line.text, &mut new),
+                    _ => {
+                        tokenize_line(lang, &line.text, &mut old);
+                        tokenize_line(lang, &line.text, &mut new)
+                    }
+                })
+                .collect()
+        });
+        let offset = std::ptr::from_ref(line).addr() - self.lines.as_ptr().addr();
+        colors.get(offset / size_of::<Line>())
+    }
 }
 
 /// What a turn did to one file.
@@ -258,6 +285,7 @@ fn read_hunk<'a>(
         Hunk {
             header: header.to_owned(),
             lines,
+            colors: OnceCell::new(),
         },
         rest,
     )
@@ -684,6 +712,7 @@ Binary files a/img.png and b/img.png differ
             hunks: vec![Hunk {
                 header: String::new(),
                 lines,
+                colors: OnceCell::new(),
             }],
             ..FileDiff::default()
         };

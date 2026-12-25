@@ -93,8 +93,7 @@ impl Store {
         let marks = data
             .sessions
             .get(&key)
-            .map(|entry| entry.marks.clone())
-            .unwrap_or_default();
+            .map_or_default(|entry| entry.marks.clone());
         data.sessions.insert(
             key,
             Entry {
@@ -111,8 +110,7 @@ impl Store {
         self.lock()
             .sessions
             .get(&session.get().to_string())
-            .map(|entry| entry.marks.clone())
-            .unwrap_or_default()
+            .map_or_default(|entry| entry.marks.clone())
     }
 
     /// Stores the marks of a known session; an unknown one has no entry to hold them.

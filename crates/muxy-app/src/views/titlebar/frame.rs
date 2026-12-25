@@ -119,6 +119,7 @@ pub(crate) fn render(
                 offset: point(px(0.0), px(2.0)),
                 blur_radius: px(INSET / 2.0),
                 spread_radius: px(0.0),
+                inset: false,
             }])
         })
         .overflow_hidden()

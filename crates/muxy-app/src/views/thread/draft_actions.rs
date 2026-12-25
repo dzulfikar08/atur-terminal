@@ -6,6 +6,7 @@
 use std::os::unix::ffi::OsStrExt;
 
 use gpui::{AppContext, Context, Entity, Focusable, SharedString, Subscription, Window};
+use muxy_app_core::settings::worktree_branch;
 use muxy_client::{Client, ClientError};
 use muxy_protocol::{
     GitAction, GitReply, GitRequest, OperationId, ProjectId, ReplyBody, ServerPath, StartThread,
@@ -39,6 +40,10 @@ pub(super) enum DraftMenu {
     Git,
     /// A started thread's overflow menu.
     More,
+    /// The threads a started thread delegated to.
+    Children,
+    /// The panel of one of a started thread's pull requests.
+    PullRequest,
 }
 
 /// What a commit button does.
@@ -179,42 +184,6 @@ impl Draft {
     }
 }
 
-/// A branch name for the worktree of a thread that starts with `prompt`: its
-/// first line as a slug, or `atur-thread` for a prompt without words, made
-/// unique among the `taken` names. `attempt` moves the name on after a try
-/// that Git refused.
-pub(super) fn worktree_branch(prompt: &str, taken: impl Fn(&str) -> bool, attempt: u32) -> String {
-    let line = prompt.lines().find(|line| !line.trim().is_empty());
-    let mut slug = String::new();
-    for c in line.unwrap_or_default().chars() {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c.to_ascii_lowercase());
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    let slug = slug.trim_matches('-');
-    let slug: String = slug.chars().take(40).collect();
-    let slug = slug.trim_end_matches('-');
-    let base = if slug.is_empty() {
-        "atur-thread".to_owned()
-    } else {
-        format!("atur-{slug}")
-    };
-    let mut number = attempt.max(1);
-    loop {
-        let name = if number == 1 {
-            base.clone()
-        } else {
-            format!("{base}-{number}")
-        };
-        if !taken(&name) {
-            return name;
-        }
-        number += 1;
-    }
-}
-
 /// The shortest unambiguous-enough form of a commit hash.
 fn short(hash: &str) -> &str {
     hash.get(..7).unwrap_or(hash)
@@ -338,7 +307,7 @@ impl ThreadView {
             InputEvent::Cancelled => view.close_draft_menu(cx),
             InputEvent::Changed => {}
         });
-        input.focus_handle(cx).focus(window);
+        input.focus_handle(cx).focus(window, cx);
         self.draft.creating = Some(NewBranch {
             input,
             _subscription: subscription,
@@ -398,7 +367,7 @@ impl ThreadView {
             }
             InputEvent::Changed => {}
         });
-        input.focus_handle(cx).focus(window);
+        input.focus_handle(cx).focus(window, cx);
         self.draft.commit = Some(CommitForm {
             mode,
             input,

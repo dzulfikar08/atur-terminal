@@ -17,7 +17,7 @@ fn composer(cx: &mut TestAppContext) -> (Entity<Composer>, &mut VisualTestContex
             Metrics::new(1.0),
             cx,
         );
-        view.focus_handle(cx).focus(window);
+        view.focus_handle(cx).focus(window, cx);
         view
     });
     cx.simulate_resize(size(px(600.0), px(400.0)));

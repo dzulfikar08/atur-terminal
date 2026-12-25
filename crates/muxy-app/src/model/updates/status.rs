@@ -187,7 +187,7 @@ impl AppModel {
         }
         self.dismiss_overlay(cx);
         self.overlay = Some(Overlay::Updates);
-        self.overlay_focus.focus(window);
+        self.overlay_focus.focus(window, cx);
         cx.notify();
     }
 

@@ -2,7 +2,7 @@
 //! each with an optional comment, sent ahead of the typed message.
 
 use gpui::{
-    AnyElement, AppContext, Context, Corner, Entity, Focusable, InteractiveElement, IntoElement,
+    Anchor, AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     anchored, deferred, div, point, px,
 };
@@ -43,7 +43,8 @@ pub(super) fn prompt_text(quotes: &[Quoted], typed: &str) -> String {
     for quote in quotes {
         let lines: Vec<String> = quote
             .text
-            .trim()
+            // A table's empty first cell starts with a tab, which stays.
+            .trim_matches(['\n', '\r', ' '])
             .lines()
             .map(|line| {
                 let line = line.trim_end();
@@ -100,11 +101,11 @@ impl ThreadView {
     /// Adds `text` as a quote, unless it is quoted already, and moves on to
     /// the message box.
     pub(super) fn quote_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = text.trim().to_owned();
-        if !text.is_empty() && !self.quotes.iter().any(|quote| quote.text == text) {
+        let text = text.trim_matches(['\n', '\r', ' ']).to_owned();
+        if !text.trim().is_empty() && !self.quotes.iter().any(|quote| quote.text == text) {
             self.add_quote(text, window, cx);
         }
-        self.input.focus_handle(cx).focus(window);
+        self.input.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -117,7 +118,7 @@ impl ThreadView {
         // Enter in the comment goes on to the message.
         let enter = cx.subscribe_in(&comment, window, |view, _, event, window, cx| {
             if matches!(event, InputEvent::Submitted) {
-                view.input.focus_handle(cx).focus(window);
+                view.input.focus_handle(cx).focus(window, cx);
             }
         });
         let id = self.next_quote;
@@ -236,9 +237,9 @@ impl ThreadView {
         let width = metrics.scaled(PILL_WIDTH);
         let x = end.left().min(view.right() - width).max(view.left());
         let (corner, y) = if below {
-            (Corner::TopLeft, end.bottom() + gap)
+            (Anchor::TopLeft, end.bottom() + gap)
         } else {
-            (Corner::BottomLeft, end.top() - gap)
+            (Anchor::BottomLeft, end.top() - gap)
         };
         let selection = self.selection.clone();
         let pill = div()

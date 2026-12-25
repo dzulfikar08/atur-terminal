@@ -1,4 +1,4 @@
-use gpui::{AppContext, Context, FocusHandle, Pixels, Point, Window, px};
+use gpui::{App, AppContext, Context, FocusHandle, Pixels, Point, Window, px};
 use muxy_app_core::settings::{AgentsPanelDock, AgentsPanelGrouping};
 use muxy_app_core::{PaneContent, PaneId, ProjectId, ServerId, TabId};
 use muxy_protocol::{ActivityKind, AgentProvider, AgentState, SessionId};
@@ -374,7 +374,7 @@ impl AppModel {
             }
         }
         self.agents_panel.selected = self.selected_agents_entry(&self.agents_panel_entries());
-        self.focus_agents_panel(window);
+        self.focus_agents_panel(window, cx);
         cx.notify();
     }
 
@@ -551,13 +551,13 @@ impl AppModel {
         if self.agents_panel_placement() == Placement::Popup {
             self.focus_active(window, cx);
         } else {
-            self.focus_agents_panel(window);
+            self.focus_agents_panel(window, cx);
         }
         cx.notify();
     }
 
-    pub(crate) fn focus_agents_panel(&mut self, window: &mut Window) {
-        self.agents_panel.focus.focus(window);
+    pub(crate) fn focus_agents_panel(&mut self, window: &mut Window, cx: &mut App) {
+        self.agents_panel.focus.focus(window, cx);
         self.focus_requested = false;
     }
 
@@ -629,7 +629,7 @@ impl AppModel {
                 ratio,
             } => {
                 let scroll = &self.agents_panel.scroll;
-                let max = scroll.max_offset().height;
+                let max = scroll.max_offset().y;
                 let target = (offset + (pointer.y - from) * ratio).clamp(px(0.0), max);
                 scroll.set_offset(gpui::point(scroll.offset().x, -target));
                 cx.notify();

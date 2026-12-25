@@ -72,7 +72,7 @@ fn handshake_and_raw_update_with_any_chunking() {
 /// Expected BGRA framebuffer, opaque black.
 fn blank(width: usize, height: usize) -> Vec<u8> {
     let mut data = vec![0u8; width * height * 4];
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
     data

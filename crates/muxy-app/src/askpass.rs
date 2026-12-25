@@ -394,8 +394,7 @@ mod tests {
             .environment
             .iter()
             .find(|(key, _)| key == TOKEN)
-            .map(|(_, value)| value.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|(_, value)| value.to_string_lossy().into_owned());
         for prompt in [
             "dev@box's password: ",
             "(dev@box) Password: ",

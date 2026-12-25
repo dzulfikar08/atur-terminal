@@ -29,6 +29,7 @@ pub(crate) enum Overlay {
     Automations(Entity<super::automations::AutomationsView>),
     ThreadAgents(crate::model::threads::AgentPicker),
     ThreadImports(crate::model::thread_imports::ImportPicker),
+    ScheduledTasks(Entity<super::t3_tasks::TasksView>),
     Worktrees(super::worktree_picker::WorktreePicker),
     Layouts(crate::model::project_layouts::LayoutPicker),
     Menu(Menu),
@@ -110,7 +111,7 @@ impl AppModel {
         self.project_logo_task = None;
         self.overlay_subscription = None;
         self.overlay = Some(Overlay::Menu(Menu::new(items, position)));
-        self.overlay_focus.focus(window);
+        self.overlay_focus.focus(window, cx);
         // A focusable ancestor of the clicked row would otherwise take focus back.
         window.prevent_default();
         cx.notify();
@@ -264,6 +265,7 @@ pub(crate) fn layer(model: &AppModel, window: &Window, cx: &mut Context<AppModel
         Some(Overlay::Commands { palette, .. }) => palette.clone().into_any_element(),
         Some(Overlay::Screen(view)) => view.clone().into_any_element(),
         Some(Overlay::Automations(view)) => view.clone().into_any_element(),
+        Some(Overlay::ScheduledTasks(view)) => view.clone().into_any_element(),
     };
     div()
         .absolute()

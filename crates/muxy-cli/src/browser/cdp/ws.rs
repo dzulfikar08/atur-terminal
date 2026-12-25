@@ -103,11 +103,11 @@ pub(super) fn encode_frame(opcode: u8, payload: &[u8], mask: [u8; 4]) -> Vec<u8>
     match payload.len() {
         length if length < 126 => frame.push(0x80 | u8::try_from(length).unwrap_or(0)),
         length if u16::try_from(length).is_ok() => {
-            frame.push(0x80 | 126);
+            frame.push(0x80 | 0x7e);
             frame.extend_from_slice(&u16::try_from(length).unwrap_or(0).to_be_bytes());
         }
         length => {
-            frame.push(0x80 | 127);
+            frame.push(0x80 | 0x7f);
             frame.extend_from_slice(&u64::try_from(length).unwrap_or(0).to_be_bytes());
         }
     }

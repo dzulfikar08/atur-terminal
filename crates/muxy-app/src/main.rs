@@ -37,6 +37,7 @@ mod views {
     pub(crate) mod native_modal;
     pub(crate) mod new_tab;
     pub(crate) mod overlays;
+    pub(crate) mod pr_state;
     pub(crate) mod project_editor;
     pub(crate) mod project_layouts;
     pub(crate) mod project_menu;
@@ -51,6 +52,7 @@ mod views {
     pub(crate) mod sidebar;
     pub(crate) mod splits;
     pub(crate) mod status_bar;
+    pub(crate) mod t3_tasks;
     pub(crate) mod tab_activity;
     pub(crate) mod tab_menu;
     pub(crate) mod tab_sidebar;
@@ -86,8 +88,8 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Application, Bounds, Menu, MenuItem, OsAction, SystemMenuType,
-    TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions, point, px, size,
+    App, AppContext, Bounds, Menu, MenuItem, OsAction, SystemMenuType, TitlebarOptions,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, point, px, size,
 };
 
 use model::AppModel;
@@ -95,13 +97,13 @@ use muxy_ui::tr;
 use views::workspace::{
     AddProject, CheckForUpdates, ClosePane, CloseTab, DecreaseFontSize, EndAllSessionsAndQuit,
     EqualizeSplits, Find, FindNext, FindPrevious, FocusPaneDown, FocusPaneLeft, FocusPaneRight,
-    FocusPaneUp, HideApp, HideOthers, ImportAllThreads, ImportThreads, IncreaseFontSize,
-    InstallCommandLineTool, Minimize, NewAgentThread, NewBrowserTab, NewHomeTab, NewTab,
-    NewTabInProject, NewWorktree, NextProject, NextPrompt, NextTab, OpenSettings, PreviousProject,
-    PreviousPrompt, PreviousTab, Quit, SelectCommandOutput, SelectProject, SelectTab, ShowAbout,
-    ShowAll, SplitDown, SplitRight, SwitchWorktree, ToggleAgentsPanel, ToggleCommandPalette,
-    ToggleComposer, ToggleFullScreen, ToggleSidebar, ToggleThemePicker, ToggleVoiceRecording,
-    ToggleZoomPane, Zoom, bind_keys,
+    FocusPaneUp, HideApp, HideOthers, ImportAllThreads, ImportScheduledTasks, ImportThreads,
+    IncreaseFontSize, InstallCommandLineTool, Minimize, NewAgentThread, NewBrowserTab, NewHomeTab,
+    NewTab, NewTabInProject, NewWorktree, NextProject, NextPrompt, NextTab, OpenSettings,
+    PreviousProject, PreviousPrompt, PreviousTab, Quit, SelectCommandOutput, SelectProject,
+    SelectTab, ShowAbout, ShowAll, SplitDown, SplitRight, SwitchWorktree, ToggleAgentsPanel,
+    ToggleCommandPalette, ToggleComposer, ToggleFullScreen, ToggleSidebar, ToggleThemePicker,
+    ToggleVoiceRecording, ToggleZoomPane, Zoom, bind_keys,
 };
 
 fn main() -> ExitCode {
@@ -124,8 +126,7 @@ fn run_askpass() -> Option<ExitCode> {
     let socket = std::env::var_os(askpass::SOCKET)?;
     let prompt = std::env::args_os()
         .nth(1)
-        .map(|prompt| prompt.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|prompt| prompt.to_string_lossy().into_owned());
     Some(askpass::run(&socket, &prompt))
 }
 
@@ -173,8 +174,11 @@ fn run() -> ExitCode {
         }
     };
     #[cfg(target_os = "macos")]
-    muxy_ui::native_scroll::use_overlay_scrollers();
-    let application = Application::new().with_assets(muxy_ui::assets::Assets);
+    {
+        muxy_ui::native_scroll::use_overlay_scrollers();
+        muxy_ui::font_smoothing::keep_glyph_weight();
+    }
+    let application = gpui_platform::application().with_assets(muxy_ui::assets::Assets);
     application.on_open_urls(move |urls| {
         let _ = folders.try_send(urls);
     });
@@ -185,9 +189,7 @@ fn run() -> ExitCode {
             profile.finish_on_quit(cx);
         }
         bind_keys(&boot.settings.keymap, cx);
-        cx.on_action(|_: &HideApp, cx| cx.hide());
-        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
-        cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+        app_behavior(cx);
         cx.set_menus(menus());
         let bounds = restored_bounds(&boot, cx);
         let options = WindowOptions {
@@ -205,7 +207,7 @@ fn run() -> ExitCode {
             }),
             ..window_options()
         };
-        if let Err(error) = cx.open_window(options, |window, cx| {
+        let open = cx.open_window(options, move |window, cx| {
             #[cfg(target_os = "linux")]
             window.set_window_title(app_name());
             let model = cx.new(|cx| AppModel::new(boot, window, cx));
@@ -223,14 +225,41 @@ fn run() -> ExitCode {
                 false
             });
             model
-        }) {
-            let _ = writeln!(io::stderr(), "atur-terminal: no window: {error}");
-            startup_exit_code.set(ExitCode::FAILURE);
-            cx.quit();
-        }
-        cx.activate(true);
+        });
+        finish_startup(open, startup_exit_code, cx);
     });
     exit_code.get()
+}
+
+/// App-wide behavior that doesn't depend on settings.
+fn app_behavior(cx: &mut App) {
+    // GPUI 0.3 hides the pointer while typing by default; GPUI 0.2 did not.
+    cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
+    // GPUI hides and shows apps only on macOS.
+    #[cfg(target_os = "macos")]
+    {
+        cx.on_action(|_: &HideApp, cx| cx.hide());
+        cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+        cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    }
+}
+
+/// GPUI opens windows asynchronously; quit if the main window never opens.
+fn finish_startup(
+    open: gpui::Task<gpui::Result<gpui::WindowHandle<AppModel>>>,
+    exit_code: Rc<Cell<ExitCode>>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        if let Err(error) = open.await {
+            let _ = writeln!(io::stderr(), "atur-terminal: no window: {error}");
+            exit_code.set(ExitCode::FAILURE);
+            cx.update(|cx| cx.quit());
+        } else {
+            cx.update(|cx| cx.activate(true));
+        }
+    })
+    .detach();
 }
 
 #[allow(
@@ -354,6 +383,7 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: app_name().into(),
             items: app_items,
+            disabled: false,
         },
         Menu {
             name: tr!("Edit"),
@@ -375,6 +405,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action(tr!("Next Prompt"), NextPrompt),
                 MenuItem::action(tr!("Select Command Output"), SelectCommandOutput),
             ],
+            disabled: false,
         },
         Menu {
             name: tr!("File"),
@@ -384,6 +415,10 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action(tr!("New Agent Thread…"), NewAgentThread),
                 MenuItem::action(tr!("Import from T3 Code…"), ImportThreads),
                 MenuItem::action(tr!("Import Everything from T3 Code"), ImportAllThreads),
+                MenuItem::action(
+                    tr!("Import Scheduled Tasks from T3 Code…"),
+                    ImportScheduledTasks,
+                ),
                 MenuItem::action(tr!("New Home Tab"), NewHomeTab),
                 MenuItem::action(tr!("New Tab in Project…"), NewTabInProject),
                 MenuItem::action(tr!("New Worktree…"), NewWorktree),
@@ -392,15 +427,18 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action(tr!("Close Tab"), CloseTab),
             ],
+            disabled: false,
         },
         Menu {
             name: tr!("View"),
             items: view_items,
+            disabled: false,
         },
         Menu {
             // GPUI hands macOS the window list only for a menu named "Window".
             name: "Window".into(),
             items: window_items,
+            disabled: false,
         },
     ]
 }

@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext, Context, Corner, FontWeight, InteractiveElement, IntoElement,
+    Anchor, AnyElement, AppContext, Context, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
     div, point, prelude::FluentBuilder, px,
 };
@@ -396,7 +396,7 @@ impl ThreadView {
                 Some(icon),
                 label,
                 Self::checkout_menu,
-                (Corner::TopLeft, px(0.0)),
+                (Anchor::TopLeft, px(0.0)),
                 cx,
             )
         } else {
@@ -417,7 +417,7 @@ impl ThreadView {
                     Some(Icon::GitBranch),
                     SharedString::from(branch),
                     Self::branch_menu,
-                    (Corner::TopLeft, px(0.0)),
+                    (Anchor::TopLeft, px(0.0)),
                     cx,
                 )
             } else {
@@ -526,7 +526,7 @@ impl ThreadView {
         icon: Option<Icon>,
         label: SharedString,
         panel: impl FnOnce(&Self, &mut Context<Self>) -> AnyElement,
-        anchor: (Corner, gpui::Pixels),
+        anchor: (Anchor, gpui::Pixels),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (theme, metrics) = (&self.theme, &self.metrics);
@@ -574,7 +574,7 @@ impl ThreadView {
     pub(super) fn draft_popover(
         &self,
         panel: AnyElement,
-        (corner, x): (Corner, gpui::Pixels),
+        (corner, x): (Anchor, gpui::Pixels),
     ) -> AnyElement {
         let metrics = &self.metrics;
         deferred(
@@ -771,8 +771,7 @@ impl ThreadView {
         let shown = self.shown_branch();
         let rows: Vec<MenuRow> = self
             .repo_state()
-            .map(|repo| repo.branches.as_slice())
-            .unwrap_or_default()
+            .map_or_default(|repo| repo.branches.as_slice())
             .iter()
             .map(|branch| {
                 let name = branch.name.clone();
@@ -916,7 +915,7 @@ impl ThreadView {
                 if open {
                     wrapper = wrapper.child(self.draft_popover(
                         panel(self, cx),
-                        (Corner::TopRight, metrics.control_small()),
+                        (Anchor::TopRight, metrics.control_small()),
                     ));
                 }
                 wrapper
@@ -1200,7 +1199,7 @@ impl ThreadView {
                         Some(Icon::GitBranch),
                         SharedString::from(self.shown_branch().unwrap_or(branch)),
                         Self::branch_menu,
-                        (Corner::TopRight, px(0.0)),
+                        (Anchor::TopRight, px(0.0)),
                         cx,
                     )))
                 } else {

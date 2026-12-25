@@ -14,14 +14,23 @@ const FIELDS: &str = "number,url,title,author,headRefName,headRefOid,baseRefName
 pub(super) struct Github {
     /// Runs this GitHub CLI instead of the installed one.
     pub(super) executable: Option<PathBuf>,
+    /// The same, for tests that hold the registry shared.
+    #[cfg(test)]
+    pub(super) cli: std::sync::Mutex<Option<PathBuf>>,
     default_branches: super::metadata::DefaultBranches,
 }
 
 impl Github {
     fn command(&self, repository: &Path, args: &[&str]) -> Command {
+        let executable = self.executable.clone();
+        #[cfg(test)]
         let executable = self
-            .executable
+            .cli
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+            .or(executable);
+        let executable = executable
             .or_else(command::github_cli)
             .unwrap_or_else(|| "gh".into());
         let mut command = Command::new(executable);
@@ -59,7 +68,7 @@ impl Github {
         .map_err(|cause| error(format!("GitHub CLI: {}", cause.message())))
     }
 
-    fn identity(&self, repository: &Path) -> Result<String> {
+    pub(super) fn identity(&self, repository: &Path) -> Result<String> {
         let bytes = self.run(repository, &["repo", "view", "--json", "url"])?;
         let value: Value = serde_json::from_slice(&bytes).map_err(error)?;
         let url = value
@@ -258,26 +267,22 @@ impl Github {
         base_branch: Option<&str>,
         draft: bool,
     ) -> Result<GitReply> {
-        let branch = read::summary(repository)?
-            .branch
-            .ok_or_else(|| error("Cannot create a PR from detached HEAD"))?;
-        let base = if let Some(base) = base_branch {
-            base.to_owned()
-        } else {
-            self.default_branch(repository)
-                .unwrap_or_else(|| "main".into())
-        };
-        validate_branch(repository, &base)?;
-        let destination = snapshot::destination(repository, &branch)?
-            .ok_or_else(|| error("No remote to push the pull request branch to"))?;
+        let planned = self.plan_create(repository, identity, base_branch)?;
+        let (branch, base, destination) = (planned.branch, planned.base, planned.destination);
         snapshot::publish(repository, &branch, &destination)?;
+        // From a fork the head names its owner, or GitHub looks for the
+        // branch in the target repository.
+        let head = match &planned.fork_owner {
+            Some(owner) => format!("{owner}:{}", destination.branch),
+            None => destination.branch.clone(),
+        };
         let mut args = vec![
             "pr",
             "create",
             "--repo",
             identity,
             "--head",
-            &destination.branch,
+            &head,
             "--base",
             &base,
             "--title",
@@ -313,6 +318,57 @@ impl Github {
                     cause.message()
                 ))
             })
+    }
+
+    /// Where a new pull request's branch goes, refused before anything is
+    /// pushed when that would push to the base or default branch: a
+    /// detached HEAD, the default branch, or a branch whose push
+    /// destination is either of them. An unknown default branch is refused
+    /// too. Nothing is ever forced.
+    pub(super) fn plan_create(
+        &self,
+        repository: &Path,
+        identity: &str,
+        base_branch: Option<&str>,
+    ) -> Result<PlannedCreate> {
+        const MAKE_A_BRANCH: &str = "Make a branch for the change first (git switch -c <name>), commit to it, then create the pull request.";
+        let branch = read::summary(repository)?.branch.ok_or_else(|| {
+            error(format!(
+                "This checkout is on a detached HEAD, so nothing was pushed. {MAKE_A_BRANCH}"
+            ))
+        })?;
+        let default = self.default_branch(repository).ok_or_else(|| {
+            error(format!(
+                "The repository's default branch can't be told, so nothing was pushed: a pull request must never push to it. Name `base`, or check `git remote show origin`. {MAKE_A_BRANCH}"
+            ))
+        })?;
+        let base = base_branch.map_or_else(|| default.clone(), str::to_owned);
+        validate_branch(repository, &base)?;
+        let destination = snapshot::destination(repository, &branch)?
+            .ok_or_else(|| error("No remote to push the pull request branch to"))?;
+        for (name, what) in [(&branch, "is"), (&destination.branch, "pushes to")] {
+            if *name == default || *name == base {
+                return Err(error(format!(
+                    "{branch} {what} {name}, the {} branch, so nothing was pushed. {MAKE_A_BRANCH}",
+                    if *name == base { "base" } else { "default" }
+                )));
+            }
+        }
+        let target = repository_path(identity);
+        let pushed = remote_repository(repository, &destination.remote);
+        let fork_owner = match (&target, &pushed) {
+            (Some(target), Some(pushed)) if !target.eq_ignore_ascii_case(pushed) => {
+                pushed.split('/').next().map(str::to_owned)
+            }
+            _ => None,
+        };
+        Ok(PlannedCreate {
+            branch,
+            base,
+            destination,
+            fork_owner,
+            pushed_repository: pushed,
+        })
     }
 
     fn number(&self, repository: &Path, identity: &str) -> Result<GitReply> {
@@ -782,4 +838,39 @@ fn parse_checks(value: &Value) -> Result<GitChecks> {
         }
     }
     Ok(checks)
+}
+
+/// What creating a pull request will push, and where.
+pub(super) struct PlannedCreate {
+    pub(super) branch: String,
+    pub(super) base: String,
+    pub(super) destination: muxy_protocol::GitPushDestination,
+    /// The owner of the fork the branch is pushed to, when that isn't the
+    /// target repository.
+    pub(super) fork_owner: Option<String>,
+    /// `owner/name` the branch is pushed to, when it is known.
+    pub(super) pushed_repository: Option<String>,
+}
+
+/// `owner/name` of `https://host/owner/name`.
+fn repository_path(identity: &str) -> Option<String> {
+    let rest = identity.strip_prefix("https://")?;
+    let (_, path) = rest.split_once('/')?;
+    Some(path.trim_end_matches('/').to_owned())
+}
+
+/// `owner/name` a remote's URL points at, in any form Git takes.
+pub(super) fn remote_repository(repository: &Path, remote: &str) -> Option<String> {
+    // The repository it names; a separate push URL may be a mirror of it.
+    let url = text(&run(repository, &["remote", "get-url", "--", remote]).ok()?).ok()?;
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    let path = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?.1,
+        None => url.split_once(':')?.1,
+    };
+    let mut parts = path.rsplit('/');
+    let name = parts.next()?;
+    let owner = parts.next()?;
+    (valid_segment(owner) && valid_segment(name)).then(|| format!("{owner}/{name}"))
 }

@@ -79,6 +79,7 @@ fn claude_window_follows_the_model_until_a_result_says() {
     let mut spec = AgentSpec::claude(PathBuf::from("/work"));
     spec.model = Some("claude-opus-5-5[1m]".to_owned());
     let mut adapter = ClaudeAdapter::for_spec(&spec);
+    adapter.prompt("go");
     let step = adapter.receive(assistant(
         &json!({ "input_tokens": 10, "output_tokens": 5 }),
     ));

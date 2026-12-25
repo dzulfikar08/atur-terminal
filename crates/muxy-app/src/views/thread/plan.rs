@@ -12,7 +12,7 @@ use muxy_ui::selectable_text::Selector;
 use muxy_ui::tr;
 
 use super::ThreadView;
-use super::transcript::{self, Block, Entry, Plan};
+use super::transcript::{Entry, Plan};
 
 /// What "Implement" says to the agent once plan mode is off. It is the
 /// agent's prompt, not interface text, so it is not translated.
@@ -182,13 +182,11 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let (theme, metrics) = (&self.theme, &self.metrics);
-        let mut body = div().flex().flex_col().gap(metrics.spacing5());
-        for (at, block) in transcript::blocks(&plan.text).into_iter().enumerate() {
-            body = body.child(match block {
-                Block::Prose(prose) => self.prose(prose, &format!("{index}.{at}"), selector),
-                Block::Code(code) => self.code_block(index, at, code, selector, cx),
-            });
-        }
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(metrics.spacing5())
+            .children(self.markdown(index, &plan.text, selector, cx));
         let text = plan.text.clone();
         let saved = self.saved_plans.get(&plan.item).cloned();
         let implement = (self.latest_plan() == Some(index) && self.implement_requests().is_some())

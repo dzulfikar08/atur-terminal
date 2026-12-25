@@ -62,29 +62,7 @@ pub(super) fn event(event: agent::ThreadEvent) -> Option<ThreadEvent> {
             ok,
             output: output.map(cut),
         }),
-        E::FilesChanged { item, changes } => {
-            let mut budget = MAX_CHANGE_DIFFS;
-            ThreadEvent::FilesChanged(FilesChanged {
-                item: id(item),
-                changes: changes
-                    .into_iter()
-                    .take(MAX_CHANGES)
-                    .map(|change| FileChange {
-                        path: cut_to(change.path, MAX_PATH),
-                        kind: match change.kind {
-                            agent::FileChangeKind::Add => FileChangeKind::Add,
-                            agent::FileChangeKind::Update => FileChangeKind::Update,
-                            agent::FileChangeKind::Delete => FileChangeKind::Delete,
-                        },
-                        diff: change.diff.map(cut).filter(|diff| {
-                            let fits = diff.len() <= budget;
-                            budget = budget.saturating_sub(diff.len());
-                            fits
-                        }),
-                    })
-                    .collect(),
-            })
-        }
+        E::FilesChanged { item, changes } => files_changed(item, changes),
         E::TurnDiff { diff } => ThreadEvent::TurnDiff(TurnDiffEvent { diff: cut(diff) }),
         E::ApprovalRequested(approval)
             if approval.id.0.is_empty() || approval.id.0.len() > MAX_AGENT_NAME =>
@@ -103,7 +81,8 @@ pub(super) fn event(event: agent::ThreadEvent) -> Option<ThreadEvent> {
         E::ApprovalResolved(_)
         | E::QuestionRequested(_)
         | E::QuestionResolved(_)
-        // The thread keeps it for its turns' marks, not as a record.
+        // The thread keeps these for its turns, not as records.
+        | E::Unprompted
         | E::Checkpoint { .. }
         | E::Image { .. } => return None,
         E::Usage(usage) => ThreadEvent::Usage(Usage {
@@ -137,8 +116,51 @@ pub(super) fn event(event: agent::ThreadEvent) -> Option<ThreadEvent> {
         E::Commands(commands) => ThreadEvent::Commands(muxy_protocol::CommandsEvent {
             commands: self::commands(commands),
         }),
+        E::Background(tasks) => ThreadEvent::Background(background(tasks)),
         E::Exited { code } => ThreadEvent::Exited(ExitedEvent { code }),
     })
+}
+
+fn files_changed(item: String, changes: Vec<agent::FileChange>) -> ThreadEvent {
+    let mut budget = MAX_CHANGE_DIFFS;
+    ThreadEvent::FilesChanged(FilesChanged {
+        item: id(item),
+        changes: changes
+            .into_iter()
+            .take(MAX_CHANGES)
+            .map(|change| FileChange {
+                path: cut_to(change.path, MAX_PATH),
+                kind: match change.kind {
+                    agent::FileChangeKind::Add => FileChangeKind::Add,
+                    agent::FileChangeKind::Update => FileChangeKind::Update,
+                    agent::FileChangeKind::Delete => FileChangeKind::Delete,
+                },
+                diff: change.diff.map(cut).filter(|diff| {
+                    let fits = diff.len() <= budget;
+                    budget = budget.saturating_sub(diff.len());
+                    fits
+                }),
+            })
+            .collect(),
+    })
+}
+
+/// An agent's background tasks as apps take them: all counted, the first
+/// [`muxy_protocol::MAX_BACKGROUND_TASKS`] named.
+fn background(tasks: Vec<agent::BackgroundTask>) -> muxy_protocol::BackgroundEvent {
+    muxy_protocol::BackgroundEvent {
+        count: u32::try_from(tasks.len()).unwrap_or(u32::MAX),
+        tasks: tasks
+            .into_iter()
+            .filter(|task| !task.id.is_empty() && task.id.len() <= MAX_AGENT_NAME)
+            .take(muxy_protocol::MAX_BACKGROUND_TASKS)
+            .map(|task| muxy_protocol::BackgroundTask {
+                id: task.id,
+                kind: tool_kind(task.kind),
+                title: cut_to(task.title, muxy_protocol::MAX_COMMAND_TEXT),
+            })
+            .collect(),
+    }
 }
 
 /// An agent's commands as apps take them: at most
@@ -357,6 +379,11 @@ pub(crate) fn weight(event: &ThreadEvent) -> usize {
             .commands
             .iter()
             .map(|command| command.name.len() + command.description.len() + command.hint.len())
+            .sum(),
+        ThreadEvent::Background(background) => background
+            .tasks
+            .iter()
+            .map(|task| task.id.len() + task.title.len() + 8)
             .sum(),
         _ => 0,
     };

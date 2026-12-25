@@ -8,7 +8,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, div, px,
 };
 use muxy_app_core::Project;
-use muxy_protocol::AgentState;
+use muxy_protocol::{AgentState, ThreadListing};
 use muxy_ui::components::IconGlyph;
 use muxy_ui::icon::Icon;
 use muxy_ui::theme::{contrasting_foreground, parse_hex};
@@ -244,7 +244,7 @@ fn card(
     };
     let needs_you = thread.group == ThreadGroup::NeedsYou;
     let settled = thread.group == ThreadGroup::Settled;
-    let working = thread.group == ThreadGroup::Working;
+    let working = listing.state == AgentState::Working;
     let server = thread.server;
     let group_name = SharedString::from(format!("{id}-group"));
     div()
@@ -279,11 +279,7 @@ fn card(
                         .min_w(px(0.0))
                         .truncate()
                         .text_color(theme.fg_muted)
-                        .child(
-                            project
-                                .map(|project| model.project_title(project))
-                                .unwrap_or_default(),
-                        ),
+                        .child(project.map_or_default(|project| model.project_title(project))),
                 )
                 .when(listing.updated > 0, |row| {
                     row.child(
@@ -314,8 +310,23 @@ fn card(
                 })
                 .child(title),
         )
+        .children(parent_line(thread, model))
         .child(card_footer(thread, &id, model))
         .into_any_element()
+}
+
+/// "↳ Title" on the card of a thread another one delegated to.
+fn parent_line(thread: &ListedThread<'_>, model: &AppModel) -> Option<AnyElement> {
+    let title = model.listed_title(thread.server, thread.listing.parent?)?;
+    Some(
+        div()
+            .min_w(px(0.0))
+            .truncate()
+            .text_size(model.metrics.font_footnote())
+            .text_color(model.theme.fg_dim)
+            .child(SharedString::from(format!("↳ {title}")))
+            .into_any_element(),
+    )
 }
 
 /// The card's last row: the server it runs on, its state and its agent.
@@ -337,7 +348,8 @@ fn card_footer(thread: &ListedThread<'_>, id: &str, model: &AppModel) -> AnyElem
                 .truncate()
                 .child(model.server_label(thread.server)),
         )
-        .children(state_glyph(id, listing.state, model))
+        .children(pull_request_glyph(id, listing, model))
+        .children(state_glyph(id, listing, model))
         .child(super::tab_activity::provider_icon(
             provider,
             m.icon_md(),
@@ -394,8 +406,47 @@ fn settle_button(
         .into_any_element()
 }
 
-/// A spinner while it works, a word when it needs you, nothing otherwise.
-fn state_glyph(id: &str, state: AgentState, model: &AppModel) -> Option<AnyElement> {
+/// The thread's latest pull request: an icon for its state, its number, and a
+/// mark for failed or running checks, as last read.
+fn pull_request_glyph(id: &str, listing: &ThreadListing, model: &AppModel) -> Option<AnyElement> {
+    use muxy_protocol::CheckState;
+    let badge = listing.pull_request?;
+    let m = model.metrics;
+    let theme = &model.theme;
+    let color = crate::views::pr_state::tone(theme, badge.state);
+    // The checks have their own mark, so a failing open pull request is not
+    // mistaken for a closed one.
+    let checks = badge.checks.and_then(|state| match state {
+        CheckState::Failed => Some((Icon::CircleX, theme.danger)),
+        CheckState::Pending => Some((Icon::Clock, theme.warning)),
+        _ => None,
+    });
+    let selector = format!("{id}-pull-request");
+    Some(
+        div()
+            .debug_selector(move || selector)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(m.spacing1())
+            .text_size(m.font_caption())
+            .text_color(color)
+            .child(IconGlyph::new(
+                crate::views::pr_state::icon(badge.state),
+                m.font_caption(),
+                color,
+            ))
+            .child(SharedString::from(format!("#{}", badge.number)))
+            .when_some(checks, |row, (icon, color)| {
+                row.child(IconGlyph::new(icon, m.font_caption(), color))
+            })
+            .into_any_element(),
+    )
+}
+
+/// A spinner while it works, a word when it needs you, the background tasks
+/// that run after its turn, nothing otherwise.
+fn state_glyph(id: &str, listing: &ThreadListing, model: &AppModel) -> Option<AnyElement> {
     let m = model.metrics;
     let theme = &model.theme;
     let label = |text: SharedString, color: gpui::Hsla| {
@@ -407,13 +458,28 @@ fn state_glyph(id: &str, state: AgentState, model: &AppModel) -> Option<AnyEleme
             .child(text)
             .into_any_element()
     };
-    match state {
+    match listing.state {
         AgentState::Working => Some(super::tab_activity::spinner(
             format!("{id}-spinner"),
             m.icon_sm(),
             model,
         )),
         AgentState::Blocked => Some(label(tr!("Needs input"), theme.warning)),
+        _ if listing.background > 0 => {
+            let selector = format!("{id}-background");
+            Some(
+                div()
+                    .debug_selector(move || selector)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(m.spacing2())
+                    .text_size(m.font_caption())
+                    .child(IconGlyph::new(Icon::Clock, m.font_caption(), theme.fg_dim))
+                    .child(tr!("%lld in background", i64::from(listing.background)))
+                    .into_any_element(),
+            )
+        }
         AgentState::Done => Some(label(tr!("Finished"), theme.accent)),
         _ => None,
     }

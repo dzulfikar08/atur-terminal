@@ -336,24 +336,20 @@ impl ExtensionsView {
             let result = match result {
                 Ok(stage) => {
                     if let Some(installed) = installed {
-                        match model
+                        model
                             .update(cx, |model, cx| model.update_extension(installed, stage, cx))
-                        {
-                            Ok(task) => task.await,
-                            Err(error) => Err(error.to_string()),
-                        }
+                            .await
                     } else {
                         let result = crate::extensions::io::run(move || {
                             marketplace::install(&stage, &directory, &name)
                         })
                         .await;
                         match result {
-                            Ok(()) => match model
-                                .update(cx, AppModel::refresh_installed_extensions_task)
-                            {
-                                Ok(task) => task.await,
-                                Err(error) => Err(error.to_string()),
-                            },
+                            Ok(()) => {
+                                model
+                                    .update(cx, AppModel::refresh_installed_extensions_task)
+                                    .await
+                            }
                             Err(error) => Err(error),
                         }
                     }
@@ -431,11 +427,7 @@ impl ExtensionsView {
         cx.spawn(async move |view, cx| {
             let mut prevented = false;
             for surface in checks {
-                let Ok(check) = surface.update(cx, crate::views::webview::Webview::before_close)
-                else {
-                    prevented = true;
-                    break;
-                };
+                let check = surface.update(cx, crate::views::webview::Webview::before_close);
                 if check.recv().await.unwrap_or(true) {
                     prevented = true;
                     break;

@@ -157,7 +157,7 @@ impl Fixture {
     }
 
     fn press(&self, keystroke: &str) {
-        let keystroke = Keystroke::parse(keystroke).unwrap();
+        let keystroke = crate::shortcuts::parse_keystroke(keystroke).unwrap();
         self.view.key(&keystroke, true, || None);
         self.view.key(&keystroke, false, || None);
     }
@@ -722,7 +722,8 @@ fn text_is_quoted_for_a_script_without_ending_its_string() {
 
 #[test]
 fn a_paste_is_ctrl_v_or_shift_insert_and_nothing_else() {
-    let pastes = |keystroke: &str| super::pastes(&Keystroke::parse(keystroke).unwrap());
+    let pastes =
+        |keystroke: &str| super::pastes(&crate::shortcuts::parse_keystroke(keystroke).unwrap());
     assert!(pastes("ctrl-v"));
     assert!(pastes("shift-insert"));
     for other in ["v", "ctrl-shift-v", "ctrl-alt-v", "insert", "ctrl-c"] {

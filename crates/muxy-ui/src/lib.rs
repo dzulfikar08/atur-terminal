@@ -2,12 +2,14 @@
 //! app settings resolve them through the registration interface.
 
 pub mod assets;
+pub mod bgra;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod bitmap;
 pub mod command_palette;
 pub mod components;
 pub mod controls;
+pub mod cursor;
 #[cfg(target_os = "linux")]
 mod dbus;
 #[cfg_attr(not(target_os = "macos"), path = "dialog/portable.rs")]
@@ -17,6 +19,9 @@ mod dialog_types;
 #[cfg(target_os = "linux")]
 pub mod file_manager;
 pub mod font;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code, reason = "Registers a user defaults fallback")]
+pub mod font_smoothing;
 pub mod form;
 pub mod icon;
 #[cfg(target_os = "macos")]

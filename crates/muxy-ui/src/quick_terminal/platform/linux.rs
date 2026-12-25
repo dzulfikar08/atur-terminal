@@ -113,7 +113,7 @@ mod tests {
     fn recording_rejects_typing_and_super_without_reinterpreting_them() {
         for key in ["a", "shift-a", "cmd-a"] {
             assert!(matches!(
-                recording_event(&Keystroke::parse(key).unwrap()),
+                recording_event(&crate::shortcuts::parse_keystroke(key).unwrap()),
                 ShortcutRecordingEvent::Rejected(_)
             ));
         }

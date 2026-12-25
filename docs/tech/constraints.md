@@ -67,8 +67,8 @@ reopen Atur Terminal. The profile permits user-namespace creation; it does not c
 the whole terminal app. Installers do not change system security settings.
 Remove the optional profile only when no installed channel or format needs it.
 
-Rendering needs a working Vulkan 1.1 driver and the extensions required by
-GPUI's Blade renderer. Use your GPU vendor's driver and your desktop's portal
+Rendering needs a working Vulkan or OpenGL driver: GPUI 0.3 draws with wgpu, which
+tries both on Linux. Use your GPU vendor's driver and your desktop's portal
 backend: `xdg-desktop-portal-gnome`, `xdg-desktop-portal-kde` or
 `xdg-desktop-portal-gtk`.
 

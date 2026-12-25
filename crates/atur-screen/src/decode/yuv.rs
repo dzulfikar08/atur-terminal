@@ -39,7 +39,7 @@ pub(super) fn nv12_to_bgra(
         let chroma_start = (row / 2) * chroma_stride;
         let chroma_row = &chroma[chroma_start..chroma_start + chroma_width * 2];
         let out_row = &mut out[row * width * 4..(row + 1) * width * 4];
-        for (column, pixel) in out_row.chunks_exact_mut(4).enumerate() {
+        for (column, pixel) in out_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let y = i32::from(luma_row[column]);
             let cb = i32::from(chroma_row[(column / 2) * 2]) - 128;
             let cr = i32::from(chroma_row[(column / 2) * 2 + 1]) - 128;
@@ -110,8 +110,10 @@ mod tests {
         let out = solid(3, 3, 128, 128, 128, true);
         assert_eq!(out.len(), 3 * 3 * 4);
         assert!(
-            out.chunks_exact(4)
-                .all(|pixel| pixel == [128, 128, 128, 255])
+            out.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == [128, 128, 128, 255])
         );
 
         // Rows padded past the visible width.

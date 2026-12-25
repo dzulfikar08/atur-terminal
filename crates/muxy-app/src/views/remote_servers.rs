@@ -45,7 +45,7 @@ pub(crate) struct ServerForm {
 }
 
 impl ServerForm {
-    fn advance_focus(&self, backwards: bool, window: &mut Window, cx: &gpui::App) {
+    fn advance_focus(&self, backwards: bool, window: &mut Window, cx: &mut gpui::App) {
         let inputs = [
             &self.name,
             if self.custom_command {
@@ -75,7 +75,7 @@ impl ServerForm {
             None if backwards => inputs.len() - 1,
             None => 0,
         };
-        inputs[next].focus_handle(cx).focus(window);
+        inputs[next].focus_handle(cx).focus(window, cx);
     }
 
     fn submitted(&self, cx: &gpui::App) -> DeviceForm {
@@ -541,7 +541,7 @@ impl AppModel {
     pub(crate) fn focus_later(&self, focus: gpui::FocusHandle, cx: &mut Context<Self>) {
         let window = self.window;
         cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, _| focus.focus(window));
+            let _ = window.update(cx, |_, window, cx| focus.focus(window, cx));
         });
     }
 
@@ -555,7 +555,7 @@ impl AppModel {
         }
         self.dismiss_overlay(cx);
         self.overlay = Some(Overlay::RemoteServers);
-        self.overlay_focus.focus(window);
+        self.overlay_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -592,8 +592,7 @@ impl AppModel {
             .is_none_or(|entry| entry.identity_file.is_none());
         let (host, user, port) = entry
             .as_ref()
-            .map(|entry| crate::model::split_destination(&entry.ssh))
-            .unwrap_or_default();
+            .map_or_default(|entry| crate::model::split_destination(&entry.ssh));
         let name = input(
             self,
             cx,
@@ -729,9 +728,7 @@ impl AppModel {
             return;
         }
         form.identity_task = None;
-        let text = path
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let text = path.map_or_default(|path| path.to_string_lossy().into_owned());
         if form.identity.read(cx).text() == text {
             cx.notify();
             return;
@@ -831,7 +828,7 @@ impl AppModel {
     }
 
     fn server_form_installing(&self, form: &DeviceForm) -> bool {
-        form.destination().ok().is_some_and(|destination| {
+        form.destination().is_ok_and(|destination| {
             self.server_probe(&destination) == Some(&ConnectionTest::Installing)
         })
     }

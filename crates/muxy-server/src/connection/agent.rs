@@ -8,6 +8,18 @@ use muxy_protocol::{AgentReply, AgentRequest, ChannelId, ErrorCode, ReplyBody, R
 use super::outbox::Outbox;
 use crate::{Registry, ServerError};
 
+/// Whether a request waits for GitHub: a thread's pull requests.
+pub(super) fn waits_for_github(request: &AgentRequest) -> bool {
+    matches!(
+        request,
+        AgentRequest::PullRequests { .. }
+            | AgentRequest::AsThread {
+                call: muxy_protocol::ThreadCall::PullRequest(_),
+                ..
+            }
+    )
+}
+
 /// The reply to a request that only has to be handed to the thread.
 fn accepted(result: Result<(), ServerError>) -> Result<AgentReply, ServerError> {
     result.map(|()| AgentReply::Accepted)
@@ -61,6 +73,7 @@ pub(super) fn request(
             id,
             action,
         } => accepted(registry.thread(session)?.queued(id, action))?,
+        AgentRequest::GoOn(session) => accepted(registry.go_on(session))?,
         AgentRequest::Interrupt(session) => accepted(registry.thread(session)?.interrupt())?,
         AgentRequest::Answer {
             session,
@@ -105,6 +118,11 @@ pub(super) fn request(
         } => AgentReply::Blob(registry.thread_image(session, &hash, thumbnail, offset)?),
         AgentRequest::ListImports => AgentReply::Imports(registry.importable_threads()?),
         AgentRequest::ImportAll => AgentReply::ImportedAll(registry.import_all()?),
+        AgentRequest::ListScheduledTasks => AgentReply::ScheduledTasks(registry.scheduled_tasks()?),
+        AgentRequest::AsThread { thread, call } => registry.as_thread(thread, call)?,
+        AgentRequest::PullRequests { session, call } => {
+            registry.thread_pull_requests(session, call)?
+        }
         AgentRequest::ListThreads => AgentReply::Threads(registry.list_threads()),
         AgentRequest::Import(import) => {
             AgentReply::Started(registry.import_thread(&import, Some(outbox))?)
@@ -158,7 +176,7 @@ fn open(
     registry.release_lost_terminal(session, &thread);
     let channel = ChannelId(
         last_channel
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
                 last.checked_add(1)
             })
             .map_err(|_| ServerError::new(ErrorCode::BadRequest, "channel IDs exhausted"))?

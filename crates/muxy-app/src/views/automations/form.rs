@@ -13,7 +13,7 @@ use muxy_ui::theme::{Metrics, Theme};
 use muxy_ui::tr;
 
 use super::{AutomationsView, screens};
-use crate::cloud::automation::{AGENTS, Draft, Fields, Trigger};
+use crate::cloud::automation::{AGENTS, Draft, Field, Fields, Trigger, Unit};
 
 pub(super) struct Form {
     pub(super) draft: Draft,
@@ -24,7 +24,11 @@ pub(super) struct Form {
     time: Entity<TextInput>,
     timezone: Entity<TextInput>,
     events: Entity<TextInput>,
+    every: Entity<TextInput>,
+    base_ref: Entity<TextInput>,
     pub(super) error: Option<String>,
+    /// The field the error is about, when it names one.
+    pub(super) error_field: Option<Field>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -71,7 +75,16 @@ impl Form {
             &fields.events,
             false,
         );
-        let single = [&name, &thread, &model, &time, &timezone, &events];
+        let every = make(cx, "1", &fields.every, false);
+        let base_ref = make(
+            cx,
+            tr_key!("The repository's default branch"),
+            &fields.base_ref,
+            false,
+        );
+        let single = [
+            &name, &thread, &model, &time, &timezone, &events, &every, &base_ref,
+        ];
         let mut subscriptions: Vec<Subscription> = single
             .into_iter()
             .map(|input| {
@@ -96,12 +109,22 @@ impl Form {
             time,
             timezone,
             events,
+            every,
+            base_ref,
             error: None,
+            error_field: None,
             _subscriptions: subscriptions,
         }
     }
 
     /// The texts typed so far.
+    /// The error, when it is about `field`.
+    fn issue(&self, field: Field) -> Option<&str> {
+        self.error
+            .as_deref()
+            .filter(|_| self.error_field == Some(field))
+    }
+
     pub(super) fn fields(&self, cx: &App) -> Fields {
         let text = |input: &Entity<TextInput>| input.read(cx).text().to_owned();
         Fields {
@@ -112,6 +135,8 @@ impl Form {
             time: text(&self.time),
             timezone: text(&self.timezone),
             events: text(&self.events),
+            every: text(&self.every),
+            base_ref: text(&self.base_ref),
         }
     }
 }
@@ -120,6 +145,7 @@ impl AutomationsView {
     fn form_edited(&mut self, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.form {
             form.error = None;
+            form.error_field = None;
         }
         cx.notify();
     }
@@ -129,6 +155,7 @@ impl AutomationsView {
         if let Some(form) = &mut self.form {
             change(&mut form.draft);
             form.error = None;
+            form.error_field = None;
         }
         cx.notify();
     }
@@ -142,7 +169,10 @@ impl AutomationsView {
     }
 }
 
-fn labeled(style: Style, label: &str, control: AnyElement) -> gpui::Div {
+/// A labelled control. With an `issue`, the label and the control are outlined
+/// in the danger colour and the problem is said right under it.
+fn labeled(style: Style, label: &str, control: AnyElement, issue: Option<&str>) -> gpui::Div {
+    let bad = issue.is_some();
     div()
         .flex()
         .flex_col()
@@ -150,10 +180,27 @@ fn labeled(style: Style, label: &str, control: AnyElement) -> gpui::Div {
         .child(
             div()
                 .text_size(style.metrics.font_footnote())
-                .text_color(style.theme.fg_muted)
+                .text_color(if bad {
+                    style.theme.danger
+                } else {
+                    style.theme.fg_muted
+                })
                 .child(SharedString::from(label.to_owned())),
         )
-        .child(control)
+        .child(
+            div()
+                .rounded(style.metrics.radius_sm())
+                .when(bad, |control| {
+                    control.border_1().border_color(style.theme.danger)
+                })
+                .child(control),
+        )
+        .children(issue.map(|issue| {
+            div()
+                .text_size(style.metrics.font_footnote())
+                .text_color(style.theme.danger)
+                .child(SharedString::from(issue.to_owned()))
+        }))
 }
 
 fn choices(items: &[(&str, SharedString)]) -> Vec<Choice> {
@@ -230,6 +277,7 @@ pub(super) fn render(view: &AutomationsView, cx: &mut Context<AutomationsView>) 
             style,
             &tr!("Name"),
             controls::text_field(style, "automation-name", &form.name, None),
+            form.issue(Field::Name),
         ))
         .when(!editing, |column| {
             column.child(trigger_choice(view, form, cx))
@@ -237,11 +285,14 @@ pub(super) fn render(view: &AutomationsView, cx: &mut Context<AutomationsView>) 
         .child(trigger_fields(view, form, cx))
         .child(machine_choice(view, form, cx))
         .child(destination(view, form, cx))
+        .child(project_choice(view, form, cx))
+        .child(worktree_fields(view, form, cx))
         .child(agent_fields(view, form, cx))
         .child(labeled(
             style,
             &tr!("Prompt"),
             controls::text_area(style, "automation-prompt", &form.prompt, Some(110.0)),
+            form.issue(Field::Prompt),
         ))
         .when_some(form.error.clone(), |column, error| {
             column.child(
@@ -292,6 +343,7 @@ fn trigger_choice(
                 }
             },
         ),
+        None,
     )
     .into_any_element()
 }
@@ -317,9 +369,14 @@ fn trigger_fields(
             .flex()
             .flex_col()
             .gap(metrics.spacing4())
-            .child(note(tr!("This runs once. Change its time on the web.")))
+            .child(note(if form.draft.config["kind"] == "once" {
+                tr!("This runs once. Change its time on the web.")
+            } else {
+                tr!("This version doesn't know this schedule, and keeps it as it is. Change it on the web.")
+            }))
             .child(screens::web_button(view, cx))
             .into_any_element(),
+        Trigger::Schedule if form.draft.interval => interval_fields(view, form, cx),
         Trigger::Schedule => {
             let days: Vec<(String, String, bool)> = (0..7)
                 .map(|day| {
@@ -334,6 +391,7 @@ fn trigger_fields(
                 .flex()
                 .flex_col()
                 .gap(metrics.spacing5())
+                .child(repeat_choice(view, form, cx))
                 .child(
                     div()
                         .flex()
@@ -341,8 +399,7 @@ fn trigger_fields(
                         .child(labeled(
                             style,
                             &tr!("Time (24 hours)"),
-                            controls::text_field(style, "automation-time", &form.time, Some(90.0)),
-                        ))
+                            controls::text_field(style, "automation-time", &form.time, Some(90.0)), form.issue(Field::Time)))
                         .child(
                             labeled(
                                 style,
@@ -352,8 +409,7 @@ fn trigger_fields(
                                     "automation-zone",
                                     &form.timezone,
                                     None,
-                                ),
-                            )
+                                ), form.issue(Field::Timezone))
                             .flex_1(),
                         ),
                 )
@@ -371,23 +427,10 @@ fn trigger_fields(
                                 cx,
                             );
                         }
-                    }),
-                ))
+                    }), form.issue(Field::Days)))
                 .into_any_element()
         }
-        Trigger::Webhook => div()
-            .flex()
-            .flex_col()
-            .gap(metrics.spacing4())
-            .child(labeled(
-                style,
-                &tr!("GitHub events"),
-                controls::text_field(style, "automation-events", &form.events, None),
-            ))
-            .child(note(tr!(
-                "Payload filters and the delivery key are kept as they are; change them on the web."
-            )))
-            .into_any_element(),
+        Trigger::Webhook => webhook_fields(view, form),
         Trigger::Issue => div()
             .flex()
             .flex_col()
@@ -398,6 +441,297 @@ fn trigger_fields(
             .child(screens::web_button(view, cx))
             .into_any_element(),
     }
+}
+
+fn webhook_fields(view: &AutomationsView, form: &Form) -> AnyElement {
+    let style = Style {
+        theme: &view.theme,
+        metrics: &view.metrics,
+    };
+    let metrics = &view.metrics;
+    div()
+            .flex()
+            .flex_col()
+            .gap(metrics.spacing4())
+            .child(labeled(
+                style,
+                &tr!("GitHub events"),
+                controls::text_field(style, "automation-events", &form.events, None), form.issue(Field::Events)))
+            .child(div()
+                .text_size(metrics.font_footnote())
+                .text_color(view.theme.fg_muted)
+                .child(tr!(
+                    "Payload filters and the delivery key are kept as they are; change them on the web."
+                )))
+            .into_any_element()
+}
+
+fn interval_fields(
+    view: &AutomationsView,
+    form: &Form,
+    cx: &mut Context<AutomationsView>,
+) -> AnyElement {
+    let style = Style {
+        theme: &view.theme,
+        metrics: &view.metrics,
+    };
+    let metrics = &view.metrics;
+    div()
+        .flex()
+        .flex_col()
+        .gap(metrics.spacing5())
+        .child(repeat_choice(view, form, cx))
+        .child(labeled(
+            style,
+            &tr!("Every"),
+            div()
+                .flex()
+                .items_center()
+                .gap(metrics.spacing4())
+                .child(controls::text_field(
+                    style,
+                    "automation-every",
+                    &form.every,
+                    Some(90.0),
+                ))
+                .child(unit_choice(view, form, cx))
+                .into_any_element(), form.issue(Field::Every)))
+        .child(
+            div()
+                .text_size(metrics.font_footnote())
+                .text_color(view.theme.fg_muted)
+                .child(tr!(
+                    "From 5 minutes to 30 days. Runs missed while the machine is offline aren't made up."
+                )),
+        )
+        .into_any_element()
+}
+
+/// A time of day, or every so often. Offered once the cloud has intervals.
+fn repeat_choice(
+    view: &AutomationsView,
+    form: &Form,
+    cx: &mut Context<AutomationsView>,
+) -> AnyElement {
+    let style = Style {
+        theme: &view.theme,
+        metrics: &view.metrics,
+    };
+    if !view.features.interval && !form.draft.interval {
+        return div().into_any_element();
+    }
+    let items = choices(&[
+        ("daily", tr!("At a time of day")),
+        ("interval", tr!("Every so often")),
+    ]);
+    let weak = cx.weak_entity();
+    labeled(
+        style,
+        &tr!("Repeats"),
+        controls::segmented(
+            style,
+            "automation-repeat",
+            &items,
+            if form.draft.interval {
+                "interval"
+            } else {
+                "daily"
+            },
+            move |value, _, cx| {
+                let interval = value.as_ref() == "interval";
+                let _ = weak.update(cx, |view, cx| {
+                    view.edit_draft(|draft| draft.interval = interval, cx);
+                });
+            },
+        ),
+        None,
+    )
+    .into_any_element()
+}
+
+fn unit_choice(
+    view: &AutomationsView,
+    form: &Form,
+    cx: &mut Context<AutomationsView>,
+) -> AnyElement {
+    let style = Style {
+        theme: &view.theme,
+        metrics: &view.metrics,
+    };
+    let items = choices(&[
+        ("minutes", tr!("Minutes")),
+        ("hours", tr!("Hours")),
+        ("days", tr!("Days")),
+    ]);
+    let weak = cx.weak_entity();
+    controls::segmented(
+        style,
+        "automation-unit",
+        &items,
+        form.draft.unit.key(),
+        move |value, _, cx| {
+            let unit = Unit::parse(value.as_ref());
+            let _ = weak.update(cx, |view, cx| {
+                view.edit_draft(|draft| draft.unit = unit, cx);
+            });
+        },
+    )
+    .into_any_element()
+}
+
+/// Which of the machine's projects a new thread starts in.
+fn project_choice(
+    view: &AutomationsView,
+    form: &Form,
+    cx: &mut Context<AutomationsView>,
+) -> AnyElement {
+    let style = Style {
+        theme: &view.theme,
+        metrics: &view.metrics,
+    };
+    if form.draft.continues {
+        return div().into_any_element();
+    }
+    let Some(projects) = view.projects.get(&form.draft.machine) else {
+        return labeled(
+            style,
+            &tr!("Project"),
+            div()
+                .text_size(view.metrics.font_footnote())
+                .text_color(view.theme.fg_muted)
+                .child(tr!(
+                    "The machine's projects can't be listed while it is offline; the project is kept."
+                ))
+                .into_any_element(), form.issue(Field::Project))
+        .into_any_element();
+    };
+    let mut items = vec![(
+        "home".to_owned(),
+        tr!("Home").to_string(),
+        form.draft.at_home,
+    )];
+    items.extend(
+        projects
+            .iter()
+            .filter(|project| !project.home)
+            .map(|project| {
+                (
+                    project.id.clone(),
+                    project.name.clone(),
+                    form.draft.project.as_ref() == Some(&project.id),
+                )
+            }),
+    );
+    labeled(
+        style,
+        &tr!("Project"),
+        chips(style, "project", items, cx, |view, key, cx| {
+            let project = (key != "home").then(|| key.to_owned());
+            view.edit_draft(
+                |draft| {
+                    draft.at_home = project.is_none();
+                    draft.project = project;
+                },
+                cx,
+            );
+        }),
+        form.issue(Field::Project),
+    )
+    .into_any_element()
+}
+
+/// **New worktree each run**, where the cloud takes it.
+fn worktree_fields(
+    view: &AutomationsView,
+    form: &Form,
+    cx: &mut Context<AutomationsView>,
+) -> AnyElement {
+    let style = Style {
+        theme: &view.theme,
+        metrics: &view.metrics,
+    };
+    let note = |text: SharedString| {
+        div()
+            .text_size(view.metrics.font_footnote())
+            .text_color(view.theme.fg_muted)
+            .child(text)
+    };
+    let draft = &form.draft;
+    // Once ticked it stays in sight, whatever the project becomes.
+    if draft.continues {
+        return if draft.worktree {
+            note(tr!(
+                "Sending runs to an existing thread turns off New worktree each run."
+            ))
+            .text_color(view.theme.warning)
+            .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+    }
+    let offered = view.features.worktree && draft.worktree_allowed();
+    if !offered && !draft.worktree {
+        return div().into_any_element();
+    }
+    let switch = |id: &str, label: SharedString, on: bool, change: fn(&mut Draft)| {
+        div()
+            .flex()
+            .items_center()
+            .gap(view.metrics.spacing4())
+            .child(controls::toggle(
+                style,
+                id,
+                on,
+                cx.listener(move |view, _, _, cx| view.edit_draft(change, cx)),
+            ))
+            .child(label)
+    };
+    let mut column = div()
+        .flex()
+        .flex_col()
+        .gap(view.metrics.spacing4())
+        .child(switch(
+            "automation-worktree",
+            tr!("New worktree each run"),
+            draft.worktree,
+            |draft| draft.worktree = !draft.worktree,
+        ));
+    if draft.worktree && !draft.worktree_allowed() {
+        column = column.child(
+            note(tr!("Choose a project above, or turn this off.")).text_color(view.theme.warning),
+        );
+    }
+    if draft.worktree {
+        column = column
+            .child(labeled(
+                style,
+                &tr!("Base branch (optional)"),
+                controls::text_field(style, "automation-base", &form.base_ref, None),
+                form.issue(Field::BaseRef),
+            ))
+            .child(switch(
+                "automation-from-origin",
+                tr!("Fetch from origin first"),
+                draft.from_origin,
+                |draft| draft.from_origin = !draft.from_origin,
+            ))
+            .child(note(tr!(
+                "Worktrees are made under ~/.atur-terminal/worktrees and aren't removed."
+            )));
+        if view
+            .machines
+            .iter()
+            .any(|machine| machine.id == draft.machine && machine.no_worktrees)
+        {
+            column = column.child(
+                note(tr!(
+                    "Runs will fail until atur-bridge on this machine is 0.5.0 or later with the Atur Terminal backend."
+                ))
+                .text_color(view.theme.warning),
+            );
+        }
+    }
+    column.into_any_element()
 }
 
 fn machine_choice(
@@ -418,6 +752,7 @@ fn machine_choice(
                 .text_color(view.theme.fg_muted)
                 .child(tr!("No machines are connected to your account yet."))
                 .into_any_element(),
+            form.issue(Field::Machine),
         )
         .into_any_element();
     }
@@ -438,8 +773,29 @@ fn machine_choice(
         &tr!("Machine"),
         chips(style, "machine", items, cx, |view, key, cx| {
             let key = key.to_owned();
-            view.edit_draft(|draft| draft.machine = key, cx);
+            // Projects belong to a machine.
+            let loaded = view
+                .automations
+                .iter()
+                .find(|automation| {
+                    view.form.as_ref().and_then(|form| form.draft.id.as_ref())
+                        == Some(&automation.id)
+                })
+                .filter(|automation| automation.machine == key)
+                .and_then(|automation| automation.project.clone());
+            let at_home = view.at_home(&key, loaded.as_deref());
+            view.edit_draft(
+                |draft| {
+                    if draft.machine != key {
+                        draft.machine = key;
+                        draft.project = loaded;
+                        draft.at_home = at_home;
+                    }
+                },
+                cx,
+            );
         }),
+        form.issue(Field::Machine),
     )
     .into_any_element()
 }
@@ -484,6 +840,7 @@ fn destination(
                     });
                 },
             ),
+            form.issue(Field::Thread),
         ));
     if form.draft.continues {
         column = column.child(
@@ -549,11 +906,13 @@ fn agent_fields(
                     });
                 }
             }),
+            None,
         ))
         .child(labeled(
             style,
             &tr!("Model"),
             controls::text_field(style, "automation-model", &form.model, None),
+            form.issue(Field::Model),
         ))
         .child(labeled(
             style,
@@ -566,6 +925,7 @@ fn agent_fields(
                     });
                 }
             }),
+            form.issue(Field::Access),
         ))
         .when(!full_allowed, |column| {
             column.child(
@@ -598,7 +958,10 @@ fn buttons(view: &AutomationsView, cx: &mut Context<AutomationsView>) -> AnyElem
             view,
             "automation-save",
             tr!("Save"),
-            view.working == 0,
+            view.working == 0
+                && view.form.as_ref().is_some_and(|form| {
+                    !form.draft.worktree || form.draft.continues || form.draft.worktree_allowed()
+                }),
             cx.listener(|view, _, _, cx| view.save(cx)),
         ))
         .into_any_element()

@@ -292,7 +292,7 @@ fn the_panel_keeps_keyboard_focus_over_an_empty_project(cx: &mut TestAppContext)
             assert_eq!(model.state.current_project().id, fixture.worktree);
         });
         view.update_in(cx, |model, window, cx| {
-            model.focus_agents_panel(window);
+            model.focus_agents_panel(window, cx);
             model.focus_requested = true;
             cx.notify();
         });
@@ -391,7 +391,7 @@ fn keyboard_navigation_uses_the_highlighted_row_after_selection_changes(cx: &mut
     view.update_in(cx, |model, window, cx| {
         model.appearance.sidebar_expanded = true;
         model.appearance.agents_panel_visible = true;
-        model.focus_agents_panel(window);
+        model.focus_agents_panel(window, cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -409,7 +409,7 @@ fn keyboard_navigation_uses_the_highlighted_row_after_selection_changes(cx: &mut
             .snapshot
             .agents
             .retain(|agent| agent.session != SessionId::new(2).expect("session"));
-        model.focus_agents_panel(window);
+        model.focus_agents_panel(window, cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -421,7 +421,7 @@ fn keyboard_navigation_uses_the_highlighted_row_after_selection_changes(cx: &mut
 
     view.update_in(cx, |model, window, cx| {
         model.appearance.agents_panel_grouping = AgentsPanelGrouping::Worktrees;
-        model.focus_agents_panel(window);
+        model.focus_agents_panel(window, cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -853,7 +853,7 @@ fn the_docked_panel_resizes_by_its_top_edge_and_scrolls_by_its_thumb(cx: &mut Te
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(
-            view.read_with(cx, |model, _| model.agents_panel.scroll.max_offset().height) > px(0.0),
+            view.read_with(cx, |model, _| model.agents_panel.scroll.max_offset().y) > px(0.0),
             "the short panel overflows in {layout:?}"
         );
         drag("agents-panel-scrollbar", px(40.0), cx);

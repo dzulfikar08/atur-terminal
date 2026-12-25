@@ -10,7 +10,10 @@ use std::time::Duration;
 use std::time::Instant;
 
 mod folder;
+mod linked;
 mod process;
+
+pub(crate) use linked::open_linked;
 
 pub(crate) use folder::{FolderOpener, folder_openers, open_folder, open_remote_folder, ssh_host};
 

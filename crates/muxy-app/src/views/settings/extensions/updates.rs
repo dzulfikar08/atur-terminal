@@ -112,11 +112,9 @@ impl ExtensionsView {
                     Ok(()) => {
                         result.updated += 1;
                         if enabled.contains(&name)
-                            && model
-                                .read_with(cx, |model, _| {
-                                    model.extensions.registry.enabled(&name).is_none()
-                                })
-                                .unwrap_or(false)
+                            && model.read_with(cx, |model, _| {
+                                model.extensions.registry.enabled(&name).is_none()
+                            })
                         {
                             result.disabled.push(name);
                         }
@@ -159,9 +157,7 @@ async fn apply_update(
 ) -> Result<(), String> {
     let current = extension.clone();
     let stage = io::network(move || download(&current, &directory)).await?;
-    let task = model
-        .update(cx, |model, cx| model.update_extension(extension, stage, cx))
-        .map_err(|error| error.to_string())?;
+    let task = model.update(cx, |model, cx| model.update_extension(extension, stage, cx));
     task.await
 }
 

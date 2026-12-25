@@ -4,7 +4,7 @@ use crate::text_input::TextInput;
 use crate::theme::{Metrics, Theme};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Corner, Entity, FontWeight, InteractiveElement,
+    Anchor, AnyElement, App, Bounds, ClickEvent, Entity, FontWeight, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString, Styled,
     Window, anchored, canvas, deferred, div, point, px,
 };
@@ -125,8 +125,7 @@ pub fn picker(
     let label = choices
         .iter()
         .find(|choice| choice.value == selected)
-        .map(|choice| choice.label.clone())
-        .unwrap_or_default();
+        .map_or_default(|choice| choice.label.clone());
     let field = picker_trigger(
         style,
         id,
@@ -155,7 +154,7 @@ pub fn picker(
         .child(
             deferred(
                 anchored()
-                    .anchor(Corner::TopLeft)
+                    .anchor(Anchor::TopLeft)
                     .offset(point(
                         px(0.0),
                         metrics.control_medium() + metrics.spacing1(),
@@ -201,7 +200,7 @@ pub fn picker_trigger(
         .hover(|hover| hover.bg(theme.hover))
         .child(
             div()
-                .flex_grow()
+                .flex_grow_1()
                 .min_w(px(0.0))
                 .truncate()
                 .text_size(metrics.font_footnote())
@@ -413,7 +412,7 @@ pub fn text_area(
             Some(height) => element
                 .flex_none()
                 .h(metrics.scaled(height) + metrics.spacing4() * 2.0 + px(2.0)),
-            None => element.flex_grow(),
+            None => element.flex_grow_1(),
         })
         .child(input.clone())
         .into_any_element()
@@ -445,9 +444,9 @@ pub fn text_field(
         .border_color(theme.border)
         .map(|element| match width {
             Some(width) => element.flex_none().w(metrics.scaled(width)),
-            None => element.flex_grow().min_w(px(0.0)),
+            None => element.flex_grow_1().min_w(px(0.0)),
         })
-        .on_mouse_down_out(|_, window, _| window.blur())
+        .on_mouse_down_out(|_, window, cx| window.blur(cx))
         .child(crate::text_input::growing_input(input))
         .into_any_element()
 }

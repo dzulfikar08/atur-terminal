@@ -36,7 +36,7 @@ impl AppModel {
             TextInput::new(InputStyle::compact(&self.theme, &self.metrics), cx)
                 .with_placeholder_key(tr_key!("Search symbols…"))
         });
-        input.focus_handle(cx).focus(window);
+        input.focus_handle(cx).focus(window, cx);
         self.overlay_subscription =
             Some(cx.subscribe(&input, |model, input, event, cx| match event {
                 InputEvent::Cancelled => model.dismiss_overlay(cx),

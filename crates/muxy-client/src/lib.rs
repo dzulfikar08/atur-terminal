@@ -15,6 +15,7 @@ mod events;
 mod grid;
 mod handshake;
 mod predict;
+mod pull_requests;
 mod requests;
 mod routes;
 mod screen;

@@ -22,7 +22,7 @@ use muxy_protocol::{ImageEvent, MAX_BLOB_CHUNK, TextEvent, ThreadEvent};
 const LIST: &str = "blobs";
 /// How old an unlisted image must be before a sweep deletes it: longer than
 /// any encoding between storing an image and listing it.
-const SWEEP_GRACE: Duration = Duration::from_secs(60 * 60);
+const SWEEP_GRACE: Duration = Duration::from_hours(1);
 
 #[derive(Debug)]
 pub(crate) struct Images {

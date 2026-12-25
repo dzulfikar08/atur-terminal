@@ -196,7 +196,14 @@ pub(super) fn paint(view: &Entity<TerminalPane>, window: &mut Window, cx: &mut A
     );
     bounds.size.width = line.width.max(bounds.size.width);
     window.paint_quad(fill(bounds, background));
-    let _ = line.paint(bounds.origin, bounds.size.height, window, cx);
+    let _ = line.paint(
+        bounds.origin,
+        bounds.size.height,
+        gpui::TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
     window.paint_quad(fill(
         Bounds::new(
             point(bounds.left(), bounds.bottom() - px(1.0)),

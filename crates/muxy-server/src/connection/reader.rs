@@ -49,6 +49,7 @@ pub(super) fn run(
         files_readers: WorkerPool::new("connection-files-read", 4, 32)?,
         screen_workers: WorkerPool::new("connection-screen", 1, 4)?,
         agent_workers: WorkerPool::new("connection-agent", 1, 32)?,
+        pull_workers: WorkerPool::new("connection-pull-requests", 2, 8)?,
         files_watch: Arc::new(Mutex::new(crate::files::watch::Subscriptions::default())),
         search_cache: Arc::new(Mutex::new(SearchCache::default())),
         last_channel: Arc::new(AtomicU32::new(0)),
@@ -175,6 +176,9 @@ struct Requests {
     files_readers: WorkerPool,
     screen_workers: WorkerPool,
     agent_workers: WorkerPool,
+    /// Pull request calls wait for GitHub, which can take minutes: they
+    /// never hold up a Stop, an answer or a prompt.
+    pull_workers: WorkerPool,
     files_watch: Arc<Mutex<crate::files::watch::Subscriptions>>,
     git_watch: Arc<Mutex<Option<crate::git::watch::RepositoryWatch>>>,
     search_cache: Arc<Mutex<SearchCache>>,
@@ -232,7 +236,12 @@ impl Requests {
                 let registry = Arc::clone(&self.registry);
                 let output = Arc::clone(outbox);
                 let last_channel = Arc::clone(&self.last_channel);
-                self.agent_workers
+                let workers = if super::agent::waits_for_github(&request) {
+                    &self.pull_workers
+                } else {
+                    &self.agent_workers
+                };
+                workers
                     .try_spawn(move || {
                         if output.is_closed() {
                             return;
@@ -712,7 +721,7 @@ fn attach(
         .ok_or_else(|| ServerError::unknown_session(session))?;
     let channel = ChannelId(
         last_channel
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
                 last.checked_add(1)
             })
             .map_err(|_| ServerError::new(ErrorCode::BadRequest, "channel IDs exhausted"))?
@@ -720,7 +729,7 @@ fn attach(
     );
     let id = AttachmentId(
         NEXT_ATTACHMENT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ServerError::new(ErrorCode::BadRequest, "attachment IDs exhausted"))?,
     );
     // The session replies straight to the outbox, and the client may use the

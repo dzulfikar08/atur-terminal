@@ -61,7 +61,7 @@ pub(crate) fn database() -> Option<PathBuf> {
 
 /// Opens the database read-only: `SQLite` never writes to the database. With
 /// T3 Code closed, it may create the `-wal` and `-shm` files beside it.
-fn open(database: &Path) -> rusqlite::Result<Connection> {
+pub(super) fn open(database: &Path) -> rusqlite::Result<Connection> {
     let connection = Connection::open_with_flags(
         database,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -310,6 +310,7 @@ pub(crate) fn claude_history(file: &Path, max_turns: usize) -> io::Result<Vec<(u
                 text: cut(turn.prompt),
                 images: Vec::new(),
                 steer: false,
+                from: None,
             }),
         ));
         if !turn.replies.is_empty() {
@@ -369,7 +370,7 @@ fn typed_prompt(content: &serde_json::Value) -> Option<String> {
 }
 
 /// `2026-12-02T05:31:01.262Z` as milliseconds since 1970.
-fn millis(text: &str) -> Option<u64> {
+pub(super) fn millis(text: &str) -> Option<u64> {
     let (date, time) = text.trim_end_matches('Z').split_once('T')?;
     let mut date = date.splitn(3, '-').map(str::parse::<i64>);
     let (year, month, day) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);

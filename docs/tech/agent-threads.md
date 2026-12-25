@@ -76,8 +76,24 @@ flowchart LR
   reported here, so Codex threads show no subagent rows; ACP agents none.
   The app folds a subagent's calls (and their file changes and images) into
   its row, which reads "· N tool calls" and is collapsed until opened.
+- Background work: Claude Code's commands and subagents started with
+  `run_in_background`, and its `Monitor` watches, outlive the turn that
+  started them. `Background` lists what runs now (ID, kind, title), from the
+  CLI's `system`/`background_tasks_changed`, which always holds the whole
+  list; a CLI without that record shows none. The CLI lists a watch as a
+  command; the adapter tells it apart by the call that started it (kind
+  `Other`). Codex and ACP agents report
+  none. See [Background work](#background-work).
 - Approvals are answered with `Allow`, `AllowForSession`, `Deny` or
-  `DenyAndStop`. Each adapter maps them onto its agent's own choices.
+  `DenyAndStop`. Each adapter maps them onto its agent's own choices. For
+  Claude Code, `AllowForSession` sends back the CLI's own permission
+  suggestions with every `destination` set to `session`: the CLI suggests
+  `localSettings`, which would write the rule to the project's
+  `.claude/settings.local.json` and allow the tool for every later thread
+  there. Tools a `ToolServer` lists as `asked` (Atur's tools that change
+  GitHub) offer no "for this thread" (`can_allow_for_session` false), and
+  `AllowForSession` for them is a plain allow; for Codex they are set to
+  `approval_mode = "prompt"` in a thread with less than full access.
 - Questions the agent asks the user are `QuestionRequested` events (one
   prompt of one or more questions, each with a header, a text, options with
   a label and description, a multi-select flag and whether typed text is
@@ -107,7 +123,7 @@ flowchart LR
 - Requests the adapters can't serve yet (Codex client-side tools, Claude hook
   callbacks, ACP file and terminal access) get an error reply, so the agent
   carries on instead of waiting forever.
-- `tests/transcripts.rs` replays real, scrubbed transcripts of each agent. A
+- `tests/transcripts.rs` and `tests/background.rs` replay real, scrubbed transcripts of each agent. A
   failing transcript test after an agent update means its protocol changed.
   The Claude protocol is not formally documented, so its test is the contract.
 
@@ -131,7 +147,8 @@ cargo run -p atur-agent --example agent-run -- codex ~/src/project "Fix the typo
   client. A turn's end, the agent's exit, a hand-off and a stopped agent
   withdraw what still waits. A question the server can't show (no ID, nothing
   to ask) is declined at once so the agent carries on.
-- The agent process runs only while needed. After it exits, or after the
+- The agent process runs until something needs it to stop: new settings, going
+  back, a terminal, or the server's own end. After it exits, or after the
   server restarts, the thread stays readable and the next prompt starts the
   agent again on the same agent session (`claude --resume`, `codex resume`,
   ACP `session/load`).
@@ -212,10 +229,14 @@ For a terminal whose detected agent is Claude Code or Codex:
    one that reads as the agent (`thread/process.rs`). Its environment gives
    its config folder: the `CLAUDE_CONFIG_DIR` or `CODEX_HOME` it has, or
    none, the default, whose sessions are in `~/.claude` or `~/.codex` of its
-   own `HOME`. Its command line gives any session it resumes, and
-   `/proc/<pid>/stat` when it started. Only Linux
-   lets the server read another process's environment; elsewhere the
-   server's own folders are used and the start is unknown.
+   own `HOME`. Its command line gives any session it resumes, and the
+   process table when it started. Linux has all of it in `/proc`; on macOS
+   the server reads it for the user's own processes with `sysctl`
+   (`KERN_PROCARGS2`: arguments and environment) and `proc_pidinfo` (start
+   time). macOS hides the environment of the programs it comes with
+   (`/bin/zsh`, `/usr/bin/python3`), not of Claude Code's or Codex's binaries
+   or of an installed Node or Bun. When no such process is found, or on other
+   systems, the server's own folders are used and the start is unknown.
 2. The session (`thread/discover.rs`), in the terminal's folder (the
    foreground process's, else the session's):
    - one the agent was started to resume (`claude --resume <id>`, `codex
@@ -344,7 +365,8 @@ thread. The server saves them in `meta.json`, records
 `ThreadEvent::Configured` for open channels and returns them in
 `ThreadInfo::settings`. A thread handed to a terminal refuses it. An idle
 agent is stopped at once; one in a turn, or with a prompt waiting for its
-turn, after the turn ends; the next prompt starts it again with the new command line
+turn, after the turn ends; one with [background work](#background-work) after
+that ends too; the next prompt starts it again with the new command line
 (`--model`, `--effort`, `--settings {"fastMode":true}` for Claude Code;
 `model`, `effort` and `serviceTier` on Codex's `turn/start`), continuing the agent's session
 (`--resume`, `thread/resume`).
@@ -586,6 +608,255 @@ meanwhile. While the agent works, Enter queues what is typed and Cmd+Enter
 the turn when the message box is empty. A steered prompt shows "Sent into the
 running turn" in the transcript.
 
+### Background work
+
+What Claude Code does when a background task ends, recorded with 2.1.353
+(`tests/background.rs` replays the recordings): the turn that started the task
+ends with an ordinary `result`. When the task ends, or a `Monitor` reports a
+line, the CLI prints `task_notification` and the new
+`background_tasks_changed` list, then starts a turn without any prompt: `init`,
+`status` `requesting` without `user_message_uuids`, the messages, and a
+`result` whose `origin.kind` is `task-notification`.
+
+- **It is a real turn.** The adapter reports `Unprompted` (bookkeeping, not a
+  record) and `TurnStarted` at the `requesting` after an `init`, or at the
+  first top-level output, and `TurnFinished` at the `result`. The thread is
+  `Working` meanwhile, a prompt waits in the queue, a steer goes into it, Stop
+  interrupts it, and its end notifies like any other. A background subagent's
+  own messages (they carry `parent_tool_use_id`) start no turn.
+- **A prompt sent at that very moment.** The CLI finishes its own turn first,
+  then runs the prompt. The adapter had started the prompt's turn already, so
+  a `result` with an origin that comes before the CLI read the prompt
+  (`user_message_uuids`, or its echo) does not end it: both are one turn. Stop
+  in that time stops both: the CLI runs the prompt after an interrupt, so it
+  is interrupted again when it gets to it.
+- **Going back and forking.** The turn belongs to the prompt before it: the
+  prompt's end moves to the end of that turn (or becomes unknown when it ends
+  without a name), so the next prompt is gone back to after it and a fork has
+  it.
+- **The thread does not look finished.** `ThreadEvent::Background` is a record,
+  `ThreadInfo::background` and `ThreadListing::background` hold the state. The
+  state stays `Done` after the turn, and the end of the turn still notifies: a
+  task may be a server that never ends. The app shows "Running in the
+  background: <titles>" above the message box and in the header, and lists the
+  thread under **Working** with "N in background" on its card, unless the user
+  settled it.
+- **Nothing stops the agent meanwhile.** Only the agent can end its tasks (see
+  [Stopping an agent](#stopping-an-agent)). The server never stops an idle
+  agent by itself. New settings wait until no task runs, plus up to 3 seconds
+  after a result or a turn, in which the agent may start a turn (`WAKE`: it
+  takes one for each result, also when two end at once). Until then the running agent is
+  told of them (`set_permission_mode`, `set_model`, `apply_flag_settings`
+  control requests), so they apply from the next turn all the same. One thing
+  can't change that way: Claude Code doesn't stop asking unless it was started
+  so, so full access runs as "edit files" until the restart, and a warning
+  says so. A lower access, or plan mode, doesn't wait for anything: Claude Code
+  gets it at once, also during a turn, and uses it from the next tool call on.
+- **Stop** ends the running turn, not the tasks; between turns it does nothing.
+  Ask the agent to stop them. What does end them, because the agent's process
+  ends: going back to an earlier message, handing the thread to a terminal,
+  closing it, and stopping the server. The first two wait for the agent to
+  exit, and files are only restored when it ended its tasks itself. They are
+  not put back either while a subagent of the thread runs in the background.
+  The thread then records an empty list and a warning with their number, which
+  says they may still be running when the agent crashed or had to be killed.
+  `meta.json` keeps the count, so a server that died says it when the thread
+  is opened again; the list of threads counts only threads that are loaded.
+- **Approvals.** A background subagent may ask when no turn runs, or still wait
+  when the turn ends (`can_use_tool` carries its `agent_id`): its approval
+  stays, the thread is `Blocked`, and `Done` after the answer. So does one of a
+  subagent that a background one runs, which `task_started` links to it by
+  `parent_task_id`. It is withdrawn when the background subagent ends. The CLI
+  gets a denial for every approval withdrawn, so nothing waits for good.
+
+#### Stopping an agent
+
+`AgentRun::stop` closes the agent's input and sends it SIGTERM at once; after 3
+seconds its process group is killed. Closing the input alone is not enough:
+Claude Code doesn't exit while a background command runs, and it gives each
+command a process group of its own, which a kill of the CLI's group leaves
+running under PID 1. On SIGTERM it ends its commands and exits with 143, within
+0.1 s, or 1.6 s with a command that ignores the signal, in a turn or between
+turns, and the session resumes afterwards (measured with 2.1.353). Codex's
+app server exits on it too and its thread resumes (0.172.0). For ACP agents
+nothing was measured: `agy` was not at hand.
+
+A server that stops asks all agents at once, then waits for them, 5 seconds at
+most together, before it exits, whether a signal, a client or an update stops
+it; no agent starts meanwhile. It holds the lock of the `sessions` folder until
+then, and a server started in that time waits for it.
+
+While one thread's agent is being stopped for going back, a terminal or a
+parent that cancels it, the thread is busy but not locked: it is listed and
+read as usual, a prompt that comes waits in its queue, and no other agent
+starts for it. A cancelled child's turn ends as interrupted without a report to
+its parent, prompts the user queued in it stay paused, and the next task runs.
+
+A server that is killed (SIGKILL, a crash, no memory) stops nothing: a Claude
+Code with a background command lives on (one without exits when its input
+closes). The next server ends it (`thread/orphan.rs`):
+
+- `process.json` in the thread's folder names the agent and the server that
+  started it, each by its PID and its exact start: clock ticks and the boot's
+  ID on Linux (`/proc`), microseconds on macOS (`proc_pidinfo`). It is written
+  right after the agent started, before its first prompt, and removed once the
+  agent ended.
+- An agent is ended only when it runs and its server doesn't. A server on a
+  copy of the data (a restored backup, a test) so leaves the agents of the
+  server that has the original alone. A file that can't be read, doesn't match
+  in full, or doesn't name a server (older builds) stops nothing.
+- The server does it when it loads the thread, and for all other threads
+  beside its start, four at a time, after it got the lock of the `sessions`
+  folder. Prompts wait meanwhile, and the thread says whether the background
+  work ended or may still be running. Deleting a thread ends its agent too,
+  without waiting for it.
+- The agent gets SIGTERM, on which it ends its own work, and SIGKILL after 3
+  seconds. What it leaves is ended as well: its descendants, and the members
+  of process groups that one of them led, also after their parents exited.
+  Each gets its own signal, right after its identity was checked; no group is
+  signalled as a whole. A process that left both its parent and such a group
+  before the server looked can't be told from others and goes on.
+- An agent this very server descends from, such as one that restarted the app
+  from a command, is not stopped.
+
+Each message to the CLI has a UUID that no other run of the thread uses: a
+CLI that resumes a session drops a message whose UUID the session already has
+and never answers it.
+
+### Atur's tools for agents
+
+An agent of a thread gets Atur's own tools, so it can delegate work and talk
+to other threads. They come from an MCP server, `atur-term mcp`
+(`crates/muxy-cli/src/mcp`), which the agent starts and which talks to the
+server over its local socket like any client (`AgentRequest::AsThread`).
+
+- **How agents get it.** `Agents::add_tools` adds it to the agent's command
+  line, beside the MCP servers the user set up: Claude Code (also against
+  Z.ai) by `--mcp-config`, never `--strict-mcp-config`; Codex by `-c
+  mcp_servers.atur-terminal.…` overrides. ACP agents get none. The program is
+  the `atur-term` beside the running server's executable; without it the
+  agent starts without the tools and the thread records a warning.
+- **Who is calling** is in the environment of the MCP server, written by the
+  server (`ATUR_TERM_THREAD_ID`, `ATUR_TERM_SOCKET`). No tool takes the
+  caller as an argument. Calls for a thread whose agent this server doesn't
+  run are refused: an agent that outlived a killed server may still make some
+  before it is ended. This separates agents from each other by mistake,
+  not by force: an agent that may run commands without asking can reach the
+  socket itself, as every program of the user can.
+
+| Tool | What it does |
+| --- | --- |
+| `list_projects`, `list_threads` | id, name or title, state, age, parent |
+| `read_thread` | the latest messages, 24 KB a page at most; `before` pages back; tool calls are one line each |
+| `delegate_task` | a child thread, which reports back |
+| `start_thread` | a thread for the user, which doesn't |
+| `wait_threads` | until all of them (or `any`) are done, at most 30 minutes |
+| `send_to_thread` | a prompt, queued or with `steer` |
+| `stop_child` | stops a child's turn; `cancel` also its background work; what the user queued there runs next |
+| `rename_thread` | the thread's own title |
+| `pull_request_create`, `_list`, `_read`, `_update`, `_comment`, `_merge`, `_link`, `_watch`, `ci_logs`, `ci_rerun` | the thread's [pull requests](#pull-requests) |
+
+Starting takes a prompt and optionally a title, project, model, effort and
+`worktree: true`: a new branch (`atur-<title>`) in the folder Settings →
+Worktrees gives it, from the commit the caller's folder is at. Setup commands
+of the worktree need the user's approval, so none run. Threads can't be
+searched by text, as the server has no such search. Reading tools, the
+rename and linking or watching the thread's own pull requests run without
+asking (`AGENT_TOOLS_ALLOWED`); the others ask like any tool in a thread that
+asks. To add tools, write a `&[Tool]` in a file of its own and list it in
+`GROUPS` (`mcp/mod.rs`), as `mcp/pull_requests.rs` does. Every thread pays for
+the descriptions (about 7 KB now, 3 of them pull requests'), and a test
+limits their size. Annotations say only what differs from MCP's defaults:
+`readOnlyHint` for reading tools, `destructiveHint` false for the others
+except those that change GitHub (true).
+
+**Reports.** `Meta::maker` names the thread that started a thread, its depth
+and, for a child, its `Task`: whether the parent waits for its end, and the
+reports the parent hasn't got (`thread/children.rs`, `thread/live/children.rs`).
+
+- A report is made when the child finishes, fails, is stopped, or waits for
+  an approval or an answer (once per question; dropped when it is answered
+  before the parent heard of it). It holds the outcome and the last reply. A
+  child with a queued prompt or a background subagent or watch is not
+  finished; after background work ended the agent has the usual 3 seconds
+  (`WAKE`) to go on.
+- **Commands left running.** Only background commands left, such as a dev
+  server, hold a report for a minute (`PATIENCE`). Then the child counts as
+  finished and the report says "still runs in the background: <titles>". When
+  such a command ends later and the agent starts a turn for it, the end of
+  that turn is reported too.
+- Only prompts of the parent are reported on. What the user and the child do
+  afterwards is between them.
+- The parent gets all reports it is owed as one prompt once it is idle: no
+  turn, no queued prompt. During its turn they wait, so `wait_threads` can
+  take them instead. A report a wait took belongs to the running turn: it is
+  crossed off when that turn completes and comes back, marked as a possible
+  repeat, when it is interrupted or fails (`Due::taken` names the parent's record it was taken at, so this
+  also holds across a restart).
+- **Once, also across restarts.** The child's `meta.json` holds a report until
+  the parent has it. The parent's `Prompt` record names the reports in it
+  (`PromptEvent.from`), so after a crash between the two saves the server
+  finds the report there and only crosses it off. While a server stops,
+  nothing is handed over.
+- **After a restart** (`resume_delegated_threads`) children whose turn was cut
+  off are reported as interrupted. A server that stopped its agents leaves a
+  file `stopped` in the threads' folder: the next one hands the reports over,
+  which starts the parents' agents, at most two parents at a time. Without the
+  file it may have died, perhaps because the agents took all the memory: no agent is
+  started, and the reports are held.
+
+**Held for the user** (`thread/live/hold.rs`). What other threads send, steers
+included, only queues in a thread, and reports wait,
+
+- after the user stopped it (Stop, or "deny and stop"; a parent's `stop_child`
+  is not the user's stop and doesn't pause what the user queued),
+- after tasks and messages of other threads started 50 turns in it since the
+  user's last prompt (`MAX_TURNS_FROM_THREADS`), or reports 500
+  (`MAX_TURNS_FROM_REPORTS`): a long unattended run is made of reports, so
+  their limit only ends a runaway loop, and
+- after a server that didn't say it stopped.
+
+The user's next prompt goes first and lets the rest in after it; **Continue**
+(`GoOn`), or sending a queued message, does so without a prompt. While
+something waits, a line above the message box says why and how much, and one
+warning in the thread says so to apps that don't know the event. Continue at
+the top of a tree also lets the threads below it go on that only such a server
+holds, two at a time, never one the user stopped. A parent
+that prompts a child the user holds is told once that its message waits.
+
+**Limits.** The server holds calls to the calling thread:
+
+- A started thread has the caller's agent, access, plan mode and config
+  folder. A prompt to a thread whose access is above the caller's is refused
+  (plan mode counts as the lowest), checked for each prompt, so a child the
+  user gave more access takes no more prompts from its parent.
+- Threads the user started are at depth 0, and depth 2 starts no more
+  (`MAX_THREAD_DEPTH`), whether children or not. At most 8 threads work at
+  once below one thread of the user's, on all levels together and whether
+  they were delegated to or just started (`MAX_WORKING_BELOW`); a message
+  that would set an idle one to work again counts too. Reports don't: they
+  always reach their parent. A message into another tree counts there.
+- A child takes over the caller's model and effort even when the agent doesn't
+  list them (an alias such as `haiku`); others are checked, before a worktree
+  is made.
+- A thread can't wait for one it works for. A deleted thread counts as done.
+- Only the parent stops a child, and only while the child works on its task,
+  not in a turn the user or another thread started (`Task::own`). Nothing here
+  deletes a thread, a worktree or a branch or answers an approval.
+- The agent gets another thread's text in a frame that says which thread it
+  comes from and that it is not the user (`children::attributed`); the text
+  can't close the frame.
+
+In the desktop app a child's header names its parent and a parent's header
+counts its children, with a menu of them; both open the thread. A child's
+card in the Threads layout says "↳" and the parent's title. Prompts from
+threads are drawn apart from the user's own, in an outlined bubble headed by
+who sent them (a click opens that thread).
+
+`cargo test -p muxy-cli --test agent_tools` runs the tools against a real
+server with a stand-in agent (build `muxy-server` first), and with
+`-- --ignored` the real Claude Code delegates a small task on Haiku.
+
 ### Commands and file mentions
 
 Claude Code's reply to `initialize` lists its commands and skills (the
@@ -649,10 +920,11 @@ looks at it), `Idle` for threads without an agent.
   loads older ones on request, and after a reconnect asks only for the records
   after its last one.
 - The conversation is a virtual list: only visible entries are laid out.
-  Replies split into prose and code blocks; reasoning, tool output, file
+  Replies and plans are drawn from their Markdown; reasoning, tool output, file
   changes and the turn's diff fold away; a running tool shows its latest
-  lines. Waiting approvals show above the composer with Allow, Allow for this
-  thread, Deny and Deny and stop; Stop interrupts the turn. A waiting question
+  lines. Waiting approvals show above the composer with Allow once, Allow for
+  this thread (until its agent restarts; never saved in the project), Deny
+  and Deny and stop; Stop interrupts the turn. A waiting question
   shows there as a card: each part with its header and text, its options as
   buttons (toggles where several may be chosen), a "Type your answer" field
   where text is welcome, and Submit and Decline for the whole question. Every
@@ -735,9 +1007,10 @@ looks at it), `Idle` for threads without an agent.
     `tests`, `__tests__` or `spec` folder and names like `*_test.*`,
     `*.test.*`, `*.spec.*` and `test_*.py`, and the counts follow.
   - **Open in editor** asks the app (`ThreadViewEvent::OpenFile`) to open the
-    file, joined to the thread's folder, the way a terminal's file link opens:
-    the extension opener or the editor chosen in Settings, at the first
-    changed line where the editor goes to one. Files of another computer's
+    file, joined to the thread's folder, as a reply's file link opens (see
+    **Links**): the extension opener or the editor chosen in Settings, never
+    the default application, at the first changed line where the editor goes
+    to one. Files of another computer's
     server can't be opened.
   - An inline turn diff in the conversation has **Open in panel** beside its
     fold arrow: it opens the panel on that turn.
@@ -765,20 +1038,72 @@ looks at it), `Idle` for threads without an agent.
 
 ### Reading a thread
 
+- **Markdown.** Headings, nested and task lists, quotes, rules, fenced code,
+  GFM tables and, inside a line, bold, italic, strikethrough and code.
+  `views/thread/markdown.rs` reads blocks, `inline.rs` what is inside a line,
+  `rich.rs` draws them. Each entry's parse is cached; while a reply streams only
+  its last two blocks are read again, so finished code is not tokenized twice.
+  While a reply streams, a table is one from its first leading `|`, before its
+  `|---|` row arrives. A table draws 100 rows; one of more than 64 columns or
+  10,000 cells shows as written, as does inline Markdown in a line over 20 kB.
+  All of one reply or plan draws at most 2,000 lines and 2,000 table cells,
+  columns a row leaves out counted, and says how many more there are, with a
+  **Show all** (or **Show 2,000 more**) button that draws the next step of the
+  same size. A step is a click, so a very long reply never returns at once.
+  No more than 16 spans of a mark open inside one another. Headings: h1 to h3
+  are 1.5, 1.33 and 1.17 times the body, h4 and below the body's size in bold;
+  quoted lines in a row share one bar; task items have a drawn box. Inline code
+  is set in the monospace family (`SelectableText::font_families`; selection,
+  copy and links go by byte offsets, which the family doesn't change) on a
+  stronger background.
+  Its cells wrap as columns narrow to the pane, down to a floor, past which it
+  scrolls sideways.
+- **Code colours.** `highlight.rs` is a small line tokenizer (no dependency) for
+  Rust, TypeScript/JavaScript, JSON, Python, shell, TOML, YAML, HTML, CSS, SQL,
+  Go and diff; other languages stay plain. The colours are the theme's ANSI
+  colours, moved toward the text colour where they would not read
+  (`Theme::syntax`). The diff panel colours code by the file's extension.
+- **Links.** `[text](…)`, `<…>`, bare `http(s)` URLs and file paths
+  (`src/main.rs:42`, also inside code spans) are underlined; the pointer over
+  one shows where it leads, and a click without a drag follows it. Only
+  `http`, `https` and `mailto` go to the system. Files are resolved against
+  the thread's folder (`~name/` paths are not links) and open in the chosen editor or file extension, never
+  with the system's default application: with that setting they are selected
+  in the file manager. The diff panel's **Open in editor** goes the same way.
+  The resolved file is checked and opened on the opener's
+  worker (`opener/linked.rs`); a path with `..`, a folder, a file the system
+  would run or install, or any file of another computer's thread does not
+  open. Other schemes, and targets with invisible or direction characters, are
+  not links.
+
 - **Selecting text.** Every line of a reply (paragraph, heading, list item,
   quote), code block, reasoning and prompt part is one `SelectableText` block
   with styled runs, so a bold label and the text after it are one block. One
   `Selection` per thread view spans blocks: blocks order by their key read as
-  dotted numbers (`entry.block.line`), the press makes the anchor and a drag
-  moves the head into the block under the pointer (the pointer's height
-  decides; between two blocks the nearer one; above or below all of them the
+  dotted numbers (`entry.block.line`, a table cell `entry.block.row.column`),
+  the press makes the anchor and a drag moves the head into the block under the
+  pointer (the pointer's height decides, among a row's cells its x; between two blocks the nearer one; above or below all of them the
   first or last). Everything between the ends is highlighted, and Copy and
   Quote get the covered text, one block per line, a list item that is covered
-  from its start with its `- ` or `1. ` marker. The selection learns of a
+  from its start with its `- ` or `1. ` marker, the cells of a table row
+  apart by tabs, empty ones kept. The selection learns of a
   block only when it is drawn after something is selected, and the transcript
   is a virtual list: blocks scrolled past too fast to be drawn are missing
   from the copied text. A change in the text of any covered block (streaming)
   drops the selection.
+- **Folded work rows** say what went wrong or isn't over without opening:
+  "Worked for 8m 40s · 10 steps · 1 failed · 3 still running", failed in the
+  danger colour with an icon, still running (a tool that never reported its
+  end) in the warning colour with a clock. A running tool's own row shows the
+  same clock.
+- **Messages from other threads** (`PromptFrom`) are drawn left-aligned in an
+  outlined bubble headed by the sender ("Sent by the thread X", "Report from
+  …", "News of … from GitHub"); a click on the heading opens that thread when
+  one thread sent it. The user's own messages stay on the right in a filled
+  bubble. A message of images only keeps the sender as a line above them.
+- **Usage limits** show once: the agent's repeats of a limit that stands (same
+  reset time, or a reached one with no time to add) are left out until the
+  user writes again.
 - **Time of a turn.** The transcript counts seconds from the `TurnStarted`
   record's time. The first work row of a turn reads "Worked for 2m 10s" from
   the turn's start to the end of the run (the turn's end, for the last run); a
@@ -895,6 +1220,30 @@ the commit form are `draft.rs`'s and `draft_actions.rs`'s):
   dismissed.
 - **Diff.** The diff panel's button, with the number of files with
   uncommitted changes once Git has listed them.
+- **Pull requests.** A chip per linked pull request (open ones first; three
+  on a wide pane, two, then one): an icon with a shape for each state (open,
+  draft, merged, closed; `views/pr_state.rs`, also used by the threads list)
+  in the state's tone (green, quiet, purple, red), its number, the count of
+  failed, running or passed checks with their own icon and colour (so an open
+  pull request with failed checks is never mistaken for a closed one), a
+  triangle for conflicts, and an eye while it is watched; the tooltip adds the
+  state, the review decision and conflicts.
+  A click opens its panel (`views/thread/pull_requests.rs`): title, the state
+  as icon and word, branches, the checks (failed first, then running; eight
+  rows show with half of the next, the list scrolls, and a line says "8 of 48
+  checks shown"; at most 40 are listed), the review decision, unresolved
+  review threads, conflicts, **Open on GitHub**, **Watch** / **Stop
+  watching**, **Refresh**, and one **Merge…** button. It is the filled, main
+  button when nothing stands in the way; with failed or running checks or
+  requested changes it stays available, not filled, with what is wrong beside
+  it; for conflicts, a draft, or a missing or signed-out `gh` it is disabled
+  with the reason beside it. Pressing it offers the methods the repository
+  allows. A merge asks first, naming the pull request, the method and the
+  head commit; the merge sent carries that head and one operation ID for
+  however often Merge is pressed. Problems of the server's `gh` (not
+  installed, signed out, offline, rate limited) show in the panel, and
+  without any linked pull request a dim icon says when `gh` is missing or
+  signed out. See [Pull requests](#pull-requests).
 
 All of it acts on the thread's **git project**: the project whose folder is
 the thread's folder. A thread that started in a worktree belongs to the
@@ -911,6 +1260,177 @@ the token count; below that the project, the automation and the token count
 go, "Open in" shows as an icon and "Open in Terminal" moves into the `…`
 menu; below 680 the link and "Open in" move into the menu too. The title
 keeps whatever width is left and truncates.
+
+## Pull requests
+
+A thread links the pull requests it works on and can be woken with their
+news, as in T3 Code. Everything goes through the GitHub CLI (`gh`) of the
+server's computer, signed in as the user; Atur keeps no token.
+
+**Naming.** A pull request is always `PullRequestRef {repository, number}`,
+the repository being `host/owner/name` of the pull request's own repository
+(its base, never the fork it comes from). Every `gh` call names it with
+`--repo` or GraphQL variables; none resolves a repository from a folder's
+remotes, so an upstream and a fork can't be mixed up. An answer GitHub gives
+for another repository (a renamed or transferred one) counts as no pull
+request. Agents name one as `owner/name#N` or its URL; a bare `owner/name`
+means `github.com`, unless the thread's own repository has that name on a
+GitHub Enterprise host, whose host is taken then.
+
+**Links** (`meta.json`, `pull_requests`): `linked` (repository, number, how
+it came: linked, created by the agent, or the branch's; whether it is
+watched; what the watch told; how it stood when last read), `news` not told
+yet, and `unlinked`: ones the user unlinked, which the branch doesn't link
+again. A thread links at most 16. The thread links by itself:
+
+- the pull request its agent creates with `pull_request_create`;
+- the open pull request of its folder's branch, looked up when the app asks
+  for the thread's pull requests and the branch or its commit changed, or
+  after 10 minutes (`Github::apply(Info)`, as the status bar does; never on
+  the default branch).
+
+Changes of the links are recorded as `ThreadEvent::PullRequests`, so open
+apps read them again.
+
+**Reading** (`registry/pull_requests.rs`, `git/pulls.rs`). One GraphQL
+request per repository reads any number of its pull requests: state, head,
+branches, checks of the head commit (up to 100, and GitHub's sum of all of
+them), review decision, the latest 100 review threads, 20 reviews and 20
+comments with their authors' association, the default branch and the merge
+methods the repository allows. Reads are kept 15 seconds while checks run
+and a minute otherwise, shared by every app and the watch. After a failure
+nothing asks GitHub for a while: a missing or signed-out `gh` (2 minutes), a
+rate limit (5) and being offline (1) hold every repository back; any other
+failure only its repository (1). Each doubles up to 30 minutes. Apps get
+`ThreadPullRequests` with the problem (`NoCli`, `SignedOut`, `Offline`,
+`RateLimited`, `Failed`) and `again`, the seconds until asking again may
+bring news (20 while checks run, 90 otherwise, the pause after a failure).
+The app asks when a thread opens, when the links change, after a turn and
+when the server said; nothing else polls for it. Pull request requests run
+on two workers of their own per connection, so a slow GitHub never holds up
+a Stop, an answer or a prompt.
+
+**Creating** (`Github::create`, shared with the status bar's Create PR)
+pushes nothing, and fails telling the agent to make a branch, on a detached
+HEAD, on the default branch, from a branch whose push destination is the
+base or the default branch (a pull request's checkout pushes to its
+upstream), or when the default branch can't be told. It never forces. When
+the remote the branch is pushed to isn't the target repository (a fork),
+`--head` names the fork's owner. Before linking, the server reads the new
+pull request and checks that its head commit and repository are what was
+pushed; otherwise it says so and links nothing. Uncommitted changes stay
+out, and the reply says how many.
+
+**Merging** can't go wrong by accident:
+
+- only a pull request linked to the thread, read again right before (never
+  from what was kept);
+- only when it is open, not a draft, at the head commit the merge names (a
+  whole SHA), into the base it names (`expected_base`: a retargeted one is
+  refused), by a method the repository allows;
+- an agent's merge is refused while checks failed or run (also by GitHub's
+  sum when there are more than 100) unless it sets `despite_checks`, which
+  the tool says to do only when the user asked. The app's confirmation names
+  the repository, number, title, head (with the fork's owner), base, method
+  and commit, and warns of failed or running checks, requested changes and
+  conflicts;
+- `gh pr merge <n> --repo <repository> --<method> --match-head-commit <sha>`,
+  so GitHub itself refuses a head that moved meanwhile, run outside any
+  checkout so no local branch is touched. Never `--admin` or `--auto`. A
+  repository with a merge queue queues it, and the reply says "queued";
+- `delete_branch` deletes the head branch through the API, its name
+  percent-encoded (`fix#2` is never `fix`), only from the same repository
+  and never the base or the default branch;
+- one merge per pull request at a time; a second is refused while one runs;
+- the operation ID: a request asked again (a retry after a timeout) answers
+  what the first one did, from the last 64 merges of that pull request;
+- whatever `gh` says, GitHub's state decides: when gh's answer is lost but the
+  pull request is merged at that head, it was merged. One merged already at
+  that head answers so without asking gh.
+
+**The agent's tools** (`atur-term mcp`, `ThreadCall::PullRequest`), each
+naming a pull request as `pr`: `pull_request_create` (pushes the branch,
+opens it, links it, optionally watches it), `pull_request_list` (the
+thread's linked ones with state and checks, or with `state` a repository's),
+`pull_request_read` (state, head commit, base, checks, description,
+unresolved review threads, reviews, the latest 15 comments, authors without
+write access marked; `diff` adds up to 48 KB of the diff), `ci_logs` (the
+end of the logs of up to 5 failed GitHub Actions jobs, 8 KB each by default,
+at most 32 KB, read as a stream that keeps only its end, with timestamps and
+terminal escapes removed; failed checks of other services are listed with
+their pages for the user), `ci_rerun` (the failed jobs of their workflow
+runs), `pull_request_update` (title, body, base, draft),
+`pull_request_comment`, `pull_request_merge` (`expected_head` and
+`expected_base` required), `pull_request_link` (`on` false unlinks) and
+`pull_request_watch` (`on` false stops). Changing calls need the pull
+request linked.
+
+- Identity and access as for the other tools: the server knows the caller
+  from the environment. Reading, linking and watching run without asking;
+  merging, creating (which pushes), updating, commenting and rerunning ask
+  the user every time in a thread with less than full access, through the
+  agent's own approval, with no "for this thread" (see the approvals above).
+  In plan mode only reading, linking and watching are allowed; the rest is
+  refused.
+- What GitHub's users wrote (titles, branch and check names, descriptions,
+  reviews, comments, logs, diffs) reaches the agent inside `<github-data>`
+  with a line saying it is data, not instructions; the text can't close the
+  frame. Names are one line each, cut at 100 bytes and quoted, also in news.
+
+**Watch.** A thread's watched pull requests are polled by the server's
+`pull-requests` worker, one request per repository for all of them: every 30
+seconds while checks run (for half an hour at the same head at most; checks
+that never end, such as expected ones, are then asked about slowly), every 2
+minutes otherwise, nothing while nothing is watched (it looks at the index
+every 10 minutes without asking GitHub), and the pause above after
+failures. News (`thread/pull_requests.rs`): checks that failed at the head
+(each failed check once per head commit), all checks passed (once per head),
+a conflict with the base (again only after GitHub said it was resolved;
+"unknown" changes nothing), merged, closed, ready for review, reopened, and a
+pull request GitHub no longer has (its watch then stops). A push starts the
+checks' news over.
+
+**What wakes a thread.** New reviews, review threads and comments are news
+only when written by someone with write access to the repository
+(`authorAssociation` `OWNER`, `MEMBER` or `COLLABORATOR`), by an app
+installed on it (a `Bot` author: only an installed app can write as one), or
+by the signed-in user. Anyone can comment on a public pull request, so the
+others only count in the panel and in `pull_request_read`, where they are
+marked. Comment texts are never in the news; the agent reads them with
+`pull_request_read`.
+
+- **Once, also across restarts.** What was told is saved per pull request
+  (`seen`), and the news waits in `meta.json` (`news`) until it is sent. It
+  is taken out and saved before the prompt is sent, so a server that dies in
+  between loses it rather than telling it twice. A watch begins with how the
+  pull request stands then, which is no news; one merged or closed ends.
+- **One message per batch**, sent only when the thread takes one: no turn,
+  nothing queued, not handed to a terminal, and not held (the user's Stop,
+  too many turns from elsewhere, a server that died; see `hold.rs`). It
+  counts as a turn from elsewhere towards `MAX_TURNS_FROM_THREADS`. Until
+  then the news waits and gathers, at most 20 pieces (older ones are dropped
+  with a note), and counts as one message in "N messages wait"; the user's
+  next prompt or Continue lets it in. The watch looks again 5 seconds later
+  only while a turn or the queue holds it, not while the user does.
+- The prompt is `PromptFrom {origin: PullRequest, threads: [the thread
+  itself, titled with the pull requests]}`, framed as news from GitHub that
+  isn't the user's; apps show "News of acme/atur#12 from GitHub" above it.
+- The thread's own comment through `pull_request_comment` is no news to it.
+
+The threads list shows the latest linked pull request on a thread's card:
+an icon for its state, its number and a mark for failed or running checks, as
+last read (`ThreadListing.pull_request`).
+
+`cargo test -p muxy-server pull_requests` runs it against a stand-in `gh`
+and local repositories: a stale head, a retargeted base, checks an agent's
+merge waits for, a lost answer and a retry, two merges at once, an answer
+for another repository, a branch name with `#`, creating on the default
+branch, from a detached HEAD and from a fork, a slow GitHub beside a Stop
+and an approval, news once across a restart, only trusted authors' news, a
+Stop holding the news, plan mode, a 50 MB log, and a missing, signed-out,
+offline, rate-limited or broken `gh`. `cargo test -p atur-agent --test
+edges claude_` covers the session-only "for this thread". Nothing there
+talks to GitHub.
 
 ## Automations
 
@@ -952,10 +1472,12 @@ The desktop app is also a client of the cloud's automations, in the
   only `https://` addresses and `http://localhost` are accepted, so the token
   never travels in the clear.
 - **The window** lists each automation (name, trigger in words, machine, last
-  and next run) with an on/off switch. A row opens its page: **Run now**,
+  and next run) with an on/off switch; a failed or missed last run has a line
+  of its own with an icon in the danger colour, never cut, and "No automations
+  yet." is not said while the list couldn't be read. A row opens its page: **Run now**,
   **Turn off/on**, **Edit**, **Delete** (asks first), the webhook URL with
   **Copy URL** and **New secret**, and the recent runs (status, source, time,
-  detail) with **Open thread** where a run started one: the thread opens when
+  detail; a run started by **Run now** reads "Started by hand") with **Open thread** where a run started one: the thread opens when
   this computer's server lists it, and the window says so when it doesn't.
   A webhook's secret is shown only when the cloud returns it (a new webhook
   or **New secret**).
@@ -968,6 +1490,95 @@ The desktop app is also a client of the cloud's automations, in the
   trigger (workspace, project, state, label) are made and changed with
   **Open on the web** (`<cloud>/automations`); the other fields of such an
   automation can still be edited here.
+- **Intervals and worktrees.** A schedule may repeat every so often instead
+  (minutes, hours or days; 5 minutes to 30 days, whole minutes); the app sends
+  no `anchor`, so the cloud keeps the one it has. **New worktree each run**
+  (optional base branch, **Fetch from origin first**) is offered for new
+  threads in one of the machine's projects other than Home, chosen in the
+  form from `GET /api/threads`. A machine whose bridge is not Atur Terminal's
+  0.5.0 or later is said to fail such runs.
+- **Editing sends only what changed**, so a change made on the web or phone
+  isn't undone. The automation is read again before saving: if a field edited
+  here also changed there, or the machine, project, worktree or destination
+  moved under such an edit, nothing is written and the form says which.
+  Unknown settings inside a schedule or worktree are carried along, and a
+  schedule of an unknown kind is left alone.
+- **What the cloud has** comes from `features` in
+  `GET /api/me/automations`, read with every list and again right before
+  writing; without the field it has neither, and a failed read is an error to
+  retry, never "not supported". A new automation with an interval or a
+  worktree is made off and turned on once the reply shows it was kept; a
+  reply that dropped it leaves it off and says which.
+- **A ticked worktree stays in sight** when the machine or project changes,
+  and saving waits for a project. Sending runs to an existing thread says it
+  turns the worktree off.
+- **A run that may have started** (the cloud's detail says so) makes
+  **Run now** ask first.
+- **A form error names its field** (`cloud::automation::Invalid`): the label
+  and the control of that field are outlined in the danger colour, and the
+  message shows under the field and, as before, above Save.
+
+### T3 Code's scheduled tasks (`ListScheduledTasks`)
+
+**File → Import Scheduled Tasks from T3 Code…** (also in the command palette)
+makes automations of the scheduled tasks T3 Code keeps on the current
+project's server (`views/t3_tasks.rs`, rules in `cloud/t3_import.rs`). The
+server reads `scheduled_tasks` with the same read-only connection as the
+conversation import (`thread/t3_tasks.rs`); webhook tokens and secrets are
+never read. It adds what only it knows: the thread that continues a task's
+conversation, the project of its folder and the computer's time zone, which
+T3 Code's times of day are in.
+
+| T3 Code | Automation |
+| --- | --- |
+| `once` | `once` at the same instant, shown in the computer's zone; refused when it has passed |
+| `fixed_time` (`timeOfDay`, `weekdays`, none meaning every day) | `daily`, same time and days (0 is Sunday in both), in the computer's zone |
+| `interval` (`everyMs`) | `interval` of the same period, anchored on T3's next run so it keeps its times; without one (a task that is off), counted from the import. Outside 5 minutes to 30 days or not whole minutes: not imported |
+| `webhook`, an unknown kind, a schedule setting it doesn't know, weekdays it can't read, an unknown workspace kind | not imported |
+| `continue` thread | prompts the thread its conversation was imported to; not imported without one. Model and access are the thread's |
+| `new_thread` | a new thread each run |
+| `fresh_session` | a new thread each run, said as a difference |
+| `full-access`, `auto-accept-edits`, `approval-required` | `full`, `edits`, `ask`; `auto` becomes `ask`, said |
+| Claude, Codex, Antigravity and the model | the same; other agents aren't imported |
+| `worktree` (`baseRef`, `startFromOrigin`) | **New worktree each run** from the same base, under `~/.atur-terminal/worktrees`, never removed; not imported for Home or a base name the cloud refuses. With `fresh_session` T3 keeps one worktree and Atur makes one each run, and T3's setup script doesn't run: both said |
+| `existing_worktree` | the project's own folder, with a warning (a triangle and the warning colour); "Select all" leaves these out, and says so |
+| model options, T3's own Claude config folder, `sendMode: auto` | dropped, said |
+| a gate script, plan mode | not imported |
+| its project's folder | the server's project of exactly that folder (symlinks resolved); not imported otherwise, even inside a bigger project |
+
+- **Which machine.** The one in `GET /api/threads` whose projects include this
+  server's, so a task never goes to another computer. It has to be online.
+- **Older cloud.** Tasks that need an interval or a worktree are refused
+  before anything is made. A reply without what was asked stays paused and is
+  reported. An automation a task already became that lacks its worktree is
+  said so, with **Add New Worktree Each Run**; nothing changes by itself.
+- **The window** lists a task's reasons not to import under one "Can't import,
+  because:" heading, keeps titles aligned whether or not a row can be picked,
+  marks tasks that lose their worktree with a warning triangle (which "Select
+  all" skips, and says so in words), and says "Couldn't reach Atur Cloud: …"
+  before the technical reason.
+- **A task that used a worktree** is remembered: its automation is warned
+  about on the list and its page whenever it has none, also after it is turned
+  off on the web or phone.
+- A fresh-session task that repeats says that T3 Code waits for the previous
+  run and Atur doesn't.
+- **Always paused** (`enabled: false`); the window and the automation's page
+  say to turn the task off in T3 Code first, or it runs in both.
+- **Never twice.** `atur-t3-tasks.json` in the app's data directory records
+  which automation each task became; an automation with the same name,
+  prompt, schedule, project and thread also counts, whatever its machine,
+  model and access. Imports in one app take turns, but two app processes
+  importing at the same moment are not guarded against.
+- **Differences stay.** The same file keeps each automation's warning and
+  differences, and its page shows them by the on/off button (on this computer
+  only). A file that can't be read stops the import rather than being
+  replaced.
+- **Next** is worked out from the schedule as the cloud does it: the later
+  instant where daylight saving skips or repeats a time.
+- An automation the cloud leaves on that can't be paused is reported with its
+  id, and the other tasks still import.
+- **Differs from T3 Code for every task:** a run that falls due while the
+  machine is offline is recorded missed.
 
 ## Storage
 
@@ -982,8 +1593,9 @@ Each thread is a folder (`atur-thread-store`):
 | File | Holds |
 | --- | --- |
 | `blobs` | the hashes of the images its records refer to, one per line (see [Images](#images)) |
-| `meta.json` | agent, model, access, plan mode, the agent's session ID, title, the terminal it was handed to, the agent's session folder when it isn't the server's, the thread's link (such as an issue), the automation that started it (`origin`), the cut its agent's session starts at after a rewind or in a fork (`cut`) |
+| `meta.json` | agent, model, access, plan mode, the agent's session ID, title, the terminal it was handed to, the agent's session folder when it isn't the server's, the thread's link (such as an issue), the automation that started it (`origin`), the cut its agent's session starts at after a rewind or in a fork (`cut`), the thread that started it and the reports it owes (`maker`), whether other threads' prompts wait for the user (`hold`), how many prompts were queued and background tasks ran |
 | `turns.json` | each turn's prompt record, where the conversation stood before it, its end and its copy of the folder ([Going back](#going-back-edit-revert-and-fork)) |
+| `process.json` | the running agent's process and its server's, each by PID and exact start, for a server that starts after a killed one |
 | `snapshot.index` | the server's own Git index for those copies; it can be deleted |
 | `live` | the running turn's records, uncompressed, one length-prefixed CBOR record each |
 | `chunks` | ended turns, each one zstd frame (level 19) of CBOR records |

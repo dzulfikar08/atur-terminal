@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     Bounds, CursorStyle, DispatchPhase, Hitbox, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, ScrollWheelEvent, Window,
+    MouseUpEvent, Pixels, ScrollEvent, Window,
 };
 use muxy_ui::webview::Pointer;
 
@@ -76,7 +76,7 @@ impl PointerState {
                 }
             }
         });
-        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, _| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, _| {
             if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
                 native(Pointer::Scrolled {
                     position: event.position - bounds.origin,

@@ -9,8 +9,8 @@ mod probe {
 
     use block2::RcBlock;
     use gpui::{
-        AppContext, Application, AsyncApp, Context, InteractiveElement, IntoElement, Menu,
-        MenuItem, OsAction, Render, Window, WindowOptions, div, point, px, size,
+        AppContext, AsyncApp, Context, InteractiveElement, IntoElement, Menu, MenuItem, OsAction,
+        Render, Window, WindowOptions, div, point, px, size,
     };
     use muxy_core::shortcuts::{Defaults, ShortcutId};
     use muxy_ui::webview::{Event, NativeWebview, assets::Source};
@@ -517,8 +517,8 @@ mod probe {
     }
 
     pub(super) fn run() {
-        Application::new().run(|cx| {
-            let mut registry = Registry::new(&Defaults);
+        gpui_platform::application().run(|cx| {
+            let mut registry = Registry::new(&Defaults, cx);
             registry.register(ShortcutId::Copy, &text_input::Copy);
             registry.register(ShortcutId::Paste, &text_input::Paste);
             registry.register(ShortcutId::Find, &Find);
@@ -540,8 +540,9 @@ mod probe {
                     MenuItem::action("Find Next", FindNext),
                     MenuItem::action("Find Previous", FindPrevious),
                 ],
+                disabled: false,
             }]);
-            cx.open_window(
+            let open = cx.open_window(
                 WindowOptions {
                     focus: false,
                     show: false,
@@ -605,15 +606,16 @@ mod probe {
                         check(&native, &view, cx).await;
                         check_focus_owner(&native, &page, &view, &parent, cx).await;
                         drop(native);
-                        cx.update(|cx| cx.quit()).expect("quit");
+                        cx.update(|cx| cx.quit());
                     })
                     .detach();
                     let focus = cx.focus_handle();
-                    focus.focus(window);
+                    focus.focus(window, cx);
                     cx.new(|_| Probe { focus, modifiers })
                 },
-            )
-            .expect("window");
+            );
+            cx.spawn(async move |_| open.await.map(drop).expect("window"))
+                .detach();
         });
     }
 }

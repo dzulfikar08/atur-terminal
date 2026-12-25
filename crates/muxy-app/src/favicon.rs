@@ -26,7 +26,7 @@ fn decode(bytes: &[u8]) -> Option<gpui::RenderImage> {
     for pixel in bgra.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Some(gpui::RenderImage::new([image::Frame::new(bgra)]))
+    Some(muxy_ui::bgra::render_image(bgra))
 }
 
 #[cfg(test)]

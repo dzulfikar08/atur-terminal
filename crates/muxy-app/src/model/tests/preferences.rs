@@ -26,9 +26,11 @@ pub(super) fn settings_window(
     }
     let (model, main) = cx.add_window_view(|window, cx| AppModel::new(boot, window, cx));
     main.update(|window, cx| model.update(cx, |model, cx| model.open_settings(window, cx)));
+    main.run_until_parked();
     let handle = model.read_with(main, |model, _| {
         model.settings_window.as_ref().expect("window").window
     });
+    let handle = handle.expect("settings window opened");
     let settings = VisualTestContext::from_window(handle.into(), main).into_mut();
     settings.update(|window, _| window.activate_window());
     settings.run_until_parked();
@@ -88,6 +90,7 @@ fn settings_fields_save_on_blur_window_close_and_quit(cx: &mut TestAppContext) {
     let handle = view.read_with(main, |model, _| {
         model.settings_window.as_ref().expect("settings").window
     });
+    let handle = handle.expect("settings window opened");
     let settings = VisualTestContext::from_window(handle.into(), main).into_mut();
     click_preference(settings, "settings-field-width");
     settings.simulate_keystrokes(if cfg!(target_os = "macos") {

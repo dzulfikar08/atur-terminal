@@ -427,7 +427,9 @@ fn rgba(key: &AssetKey, data: &[u8]) -> Option<Arc<[u8]>> {
     match key.format {
         Format::Rgba if data.len() == four => Some(Arc::from(data)),
         Format::Rgb if data.len() == three => Some(
-            data.chunks_exact(3)
+            data.as_chunks::<3>()
+                .0
+                .iter()
                 .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
                 .collect(),
         ),

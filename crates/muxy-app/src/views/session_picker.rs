@@ -44,7 +44,7 @@ impl AppModel {
                 cx,
             )
         });
-        picker.focus_handle(cx).focus(window);
+        picker.focus_handle(cx).focus(window, cx);
         self.overlay_subscription =
             Some(cx.subscribe(&picker, |model, _, event, cx| match event {
                 PickerEvent::Confirmed(selection) => {
@@ -67,8 +67,7 @@ impl AppModel {
         let references = self
             .state
             .project_server(project)
-            .map(|server| self.state.session_references(server))
-            .unwrap_or_default();
+            .map_or_default(|server| self.state.session_references(server));
         self.existing_sessions
             .projects
             .get(&project)

@@ -15,7 +15,7 @@ test-support = []
 [dependencies]
 serde_json.workspace = true
 muxy-core = { path = "../muxy-core" }
-gpui = { version = "=0.2.2", default-features = false }
+gpui.workspace = true
 image = { version = "0.25", default-features = false }
 unicode-segmentation = "1"
 async-channel = "2"
@@ -49,7 +49,9 @@ x11rb = { version = "0.13", features = ["randr"] }
 workspace = true
 
 [dev-dependencies]
-gpui = { version = "=0.2.2", default-features = false, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+# The webview_keyboard example starts a real app.
+gpui_platform = { workspace = true, features = ["font-kit"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb = { version = "0.13", features = ["xtest"] }

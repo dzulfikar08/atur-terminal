@@ -848,7 +848,7 @@ mod tests {
                 {
                     let deliveries = RefCell::new(Vec::new());
                     let handled = route_key_event(
-                        gpui::Keystroke::parse(binding).expect("binding"),
+                        crate::shortcuts::parse_keystroke(binding).expect("binding"),
                         modal,
                         &[],
                         &on_key,

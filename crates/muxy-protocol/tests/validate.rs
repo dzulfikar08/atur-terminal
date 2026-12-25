@@ -190,6 +190,13 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
             }
             Message::ThreadRecords(records)
                 if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::Background(_))
+                }) =>
+            {
+                ("ThreadBackground", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
                     matches!(record.event, muxy_protocol::ThreadEvent::Compacted(_))
                 }) =>
             {
@@ -233,6 +240,27 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
             {
                 ("ThreadQueue", ChannelKind::Session)
             }
+            Message::ThreadRecords(records)
+                if records
+                    .iter()
+                    .any(|record| matches!(record.event, muxy_protocol::ThreadEvent::Held(_))) =>
+            {
+                ("ThreadHeld", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::Delegated(_))
+                }) =>
+            {
+                ("ThreadDelegated", ChannelKind::Session)
+            }
+            Message::ThreadRecords(records)
+                if records.iter().any(|record| {
+                    matches!(record.event, muxy_protocol::ThreadEvent::PullRequests(_))
+                }) =>
+            {
+                ("ThreadPullRequestsLinked", ChannelKind::Session)
+            }
             Message::ThreadRecords(_) => ("ThreadRecords", ChannelKind::Session),
             Message::ThreadClosed(_) => ("ThreadClosed", ChannelKind::Session),
             Message::Request {
@@ -256,6 +284,7 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
                     AgentRequest::ListImports => "ListImports",
                     AgentRequest::Import(_) => "ImportThread",
                     AgentRequest::ImportAll => "ImportAll",
+                    AgentRequest::ListScheduledTasks => "ListScheduledTasks",
                     AgentRequest::ListThreads => "ListThreads",
                     AgentRequest::Configure { .. } => "ConfigureThread",
                     AgentRequest::Queued { .. } => "ChangeQueuedPrompt",
@@ -264,6 +293,18 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
                     AgentRequest::Fork { .. } => "ForkThread",
                     AgentRequest::RestoreFiles { .. } => "RestoreThreadFiles",
                     AgentRequest::FindFiles { .. } => "FindFiles",
+                    AgentRequest::GoOn(_) => "ThreadGoOn",
+                    AgentRequest::PullRequests { call, .. } => pull_request_call(call),
+                    AgentRequest::AsThread { call, .. } => match call {
+                        muxy_protocol::ThreadCall::Start(_) => "StartFromThread",
+                        muxy_protocol::ThreadCall::Send { .. } => "SendFromThread",
+                        muxy_protocol::ThreadCall::Stop { .. } => "StopChildThread",
+                        muxy_protocol::ThreadCall::Status { .. } => "ThreadStatus",
+                        muxy_protocol::ThreadCall::PullRequest(call) => match call {
+                            muxy_protocol::PullRequestCall::Create(_) => "AgentCreatePullRequest",
+                            _ => "AgentPullRequest",
+                        },
+                    },
                     AgentRequest::AnswerQuestion {
                         answers: Some(_), ..
                     } => "AnswerQuestion",
@@ -286,6 +327,10 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
                 ("ThreadOpenedQuestion", ChannelKind::Control)
             }
             Message::Reply {
+                body: ReplyBody::Agent(AgentReply::Opened(opened)),
+                ..
+            } if opened.info.family.is_some() => ("ThreadOpenedFamily", ChannelKind::Control),
+            Message::Reply {
                 body: ReplyBody::Agent(reply),
                 ..
             } => (
@@ -300,6 +345,10 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
                     AgentReply::ImportedAll(_) => "ImportedAll",
                     AgentReply::Threads(_) => "Threads",
                     AgentReply::Files(_) => "FoundFiles",
+                    AgentReply::Statuses(_) => "ThreadStatuses",
+                    AgentReply::ScheduledTasks(_) => "ScheduledTasks",
+                    AgentReply::PullRequests(_) => "ThreadPullRequests",
+                    AgentReply::Text(_) => "AgentText",
                 },
                 ChannelKind::Control,
             ),
@@ -801,6 +850,27 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
             "Imports",
             "ImportAll",
             "ImportedAll",
+            "ListScheduledTasks",
+            "ScheduledTasks",
+            "StartFromThread",
+            "SendFromThread",
+            "StopChildThread",
+            "ThreadStatus",
+            "ThreadStatuses",
+            "ThreadDelegated",
+            "ThreadPullRequestsLinked",
+            "PullRequestStatus",
+            "LinkPullRequest",
+            "UnlinkPullRequest",
+            "WatchPullRequest",
+            "MergePullRequest",
+            "AgentCreatePullRequest",
+            "AgentPullRequest",
+            "ThreadPullRequests",
+            "AgentText",
+            "ThreadHeld",
+            "ThreadGoOn",
+            "ThreadOpenedFamily",
             "ListThreads",
             "ConfigureThread",
             "ThreadSettingsChanged",
@@ -810,6 +880,7 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
             "ThreadQuestion",
             "ThreadQuestionResolved",
             "ThreadPlanProposed",
+            "ThreadBackground",
             "ThreadCompacted",
             "ThreadUsageLimit",
             "ThreadCheckpoint",
@@ -851,6 +922,19 @@ fn samples_cover_every_message_variant_once_and_use_the_right_channel() {
             "Unauthorized",
         ])
     );
+}
+
+fn pull_request_call(call: &muxy_protocol::PullRequestCall) -> &'static str {
+    use muxy_protocol::PullRequestCall as Call;
+    match call {
+        Call::Status { .. } => "PullRequestStatus",
+        Call::Link { .. } => "LinkPullRequest",
+        Call::Unlink(_) => "UnlinkPullRequest",
+        Call::Watch { .. } => "WatchPullRequest",
+        Call::Merge(_) => "MergePullRequest",
+        // The app sends no others.
+        _ => "AgentPullRequest",
+    }
 }
 
 fn session_id() -> SessionId {

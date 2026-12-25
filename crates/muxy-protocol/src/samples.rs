@@ -1032,6 +1032,8 @@ fn exec_samples() -> Vec<Message> {
 fn agent_samples(session: SessionId, channel: ChannelId) -> Vec<Message> {
     let mut samples = agent_request_samples(session);
     samples.extend(agent_reply_samples(session, channel));
+    samples.extend(as_thread_samples(session, channel));
+    samples.extend(crate::pull_requests::samples(session));
     samples.extend(hand_off_samples(channel));
     samples.extend(link_samples(session, channel));
     samples.extend(thread_settings_samples(session));
@@ -1062,10 +1064,27 @@ fn agent_samples(session: SessionId, channel: ChannelId) -> Vec<Message> {
             resets_at: 1_796_010_000,
         }),
     }]));
+    samples.push(Message::ThreadRecords(vec![crate::ThreadRecord {
+        seq: 50,
+        time: 1_796_000_001_400,
+        event: crate::ThreadEvent::Background(sample_background()),
+    }]));
     samples.extend(rewind_samples(session));
     samples.extend(image_samples(session));
     samples.extend(import_samples());
+    samples.extend(scheduled_task_samples());
     samples
+}
+
+fn sample_background() -> crate::BackgroundEvent {
+    crate::BackgroundEvent {
+        count: 1,
+        tasks: vec![crate::BackgroundTask {
+            id: "bqpwa0q18".to_owned(),
+            kind: crate::ToolKind::Command,
+            title: "Run the whole test suite".to_owned(),
+        }],
+    }
 }
 
 fn sample_approval() -> crate::Approval {
@@ -1198,6 +1217,7 @@ fn thread_records() -> Vec<crate::ThreadRecord> {
                 thumbnail_size: 512,
             }],
             steer: false,
+            from: None,
         }),
         ThreadEvent::Ready(crate::ReadyEvent {
             agent_session: "019a-session".to_owned(),
@@ -1350,6 +1370,9 @@ fn agent_reply_samples(session: SessionId, channel: ChannelId) -> Vec<Message> {
                     commands: Vec::new(),
                     origin: None,
                     pending_questions: Vec::new(),
+                    background: crate::BackgroundEvent::default(),
+                    family: None,
+                    held: None,
                 },
                 records: records[..2].to_vec(),
                 more_before: false,
@@ -1415,6 +1438,9 @@ fn hand_off_samples(channel: ChannelId) -> Vec<Message> {
                     commands: Vec::new(),
                     origin: None,
                     pending_questions: Vec::new(),
+                    background: crate::BackgroundEvent::default(),
+                    family: None,
+                    held: None,
                 },
                 records: Vec::new(),
                 more_before: true,
@@ -1489,6 +1515,58 @@ fn image_samples(session: SessionId) -> Vec<Message> {
     ]
 }
 
+/// Another app's scheduled tasks listed.
+fn scheduled_task_samples() -> Vec<Message> {
+    use crate::{AgentProvider, AgentReply, AgentRequest, ProjectId, ScheduledTask, SessionId};
+    vec![
+        Message::Request {
+            id: RequestId(18),
+            body: RequestBody::Agent(AgentRequest::ListScheduledTasks),
+        },
+        Message::Reply {
+            id: RequestId(18),
+            body: ReplyBody::Agent(AgentReply::ScheduledTasks(vec![ScheduledTask {
+                source: "4b0f2a52-7d0c-4f39-9d55-0d6c7a1f3b21".to_owned(),
+                title: "Weekly dependency check".to_owned(),
+                prompt: "Check the dependencies.".to_owned(),
+                enabled: true,
+                schedule: "fixed_time".to_owned(),
+                at: None,
+                time: "09:00".to_owned(),
+                days: vec![1],
+                every_ms: 0,
+                timezone: Some("Asia/Jakarta".to_owned()),
+                next_run: Some(1_796_000_000_000),
+                thread_mode: "continue".to_owned(),
+                thread: Some(SessionId::from(NonZeroU64::MIN)),
+                workspace: "root".to_owned(),
+                driver: "claudeAgent".to_owned(),
+                agent: Some(AgentProvider::Claude),
+                model: Some("claude-opus-5-5".to_owned()),
+                options: vec!["effort=high".to_owned()],
+                access: "full-access".to_owned(),
+                plan: false,
+                gate: false,
+                steers: false,
+                own_config: None,
+                project: "atur".to_owned(),
+                atur_project: Some(ProjectId::from_u128(
+                    0x0123_4567_89ab_cdef_0123_4567_89ab_cdef,
+                )),
+                unknown: Vec::new(),
+                bad_days: false,
+                folder: "/home/dev/atur".to_owned(),
+                outer: None,
+                utc_offset: None,
+                base_ref: None,
+                from_origin: false,
+                home_project: false,
+                setup_script: false,
+            }])),
+        },
+    ]
+}
+
 /// Another app's conversations listed and one continued as a thread.
 fn import_samples() -> Vec<Message> {
     use crate::{
@@ -1553,6 +1631,9 @@ fn import_samples() -> Vec<Message> {
                     title: "Reframe Atur Terminal as Atur Build".to_owned(),
                     updated: 1_796_000_000_000,
                     state: AgentState::Working,
+                    background: 0,
+                    parent: None,
+                    pull_request: None,
                 },
                 ThreadListing {
                     session: SessionId::from(NonZeroU64::MAX),
@@ -1561,6 +1642,13 @@ fn import_samples() -> Vec<Message> {
                     title: "Review Open PR Updates".to_owned(),
                     updated: 0,
                     state: AgentState::Idle,
+                    background: 2,
+                    parent: None,
+                    pull_request: Some(crate::PullRequestBadge {
+                        number: 12,
+                        state: crate::PullRequestState::Open,
+                        checks: Some(crate::CheckState::Failed),
+                    }),
                 },
             ])),
         },
@@ -1664,6 +1752,9 @@ fn link_samples(session: SessionId, channel: ChannelId) -> Vec<Message> {
                     commands: sample_commands(),
                     origin: Some(sample_origin()),
                     pending_questions: Vec::new(),
+                    background: crate::BackgroundEvent::default(),
+                    family: None,
+                    held: None,
                 },
                 records: Vec::new(),
                 more_before: false,
@@ -1789,6 +1880,9 @@ fn question_samples(session: SessionId, channel: ChannelId) -> Vec<Message> {
                     commands: Vec::new(),
                     origin: None,
                     pending_questions: vec![sample_question()],
+                    background: sample_background(),
+                    family: None,
+                    held: None,
                 },
                 records: Vec::new(),
                 more_before: false,
@@ -1888,6 +1982,156 @@ fn rewind_samples(session: SessionId) -> Vec<Message> {
                 session,
                 saved: "refs/atur/threads/2a/before-revert-3-1796000001300".to_owned(),
             }),
+        },
+    ]
+}
+
+/// A thread's agent working with other threads through Atur's tools.
+#[allow(clippy::too_many_lines, reason = "one sample per call")]
+fn as_thread_samples(session: SessionId, channel: ChannelId) -> Vec<Message> {
+    use crate::{
+        AgentProvider, AgentReply, AgentRequest, AgentState, PromptFrom, PromptOrigin,
+        PromptSource, StartFromThread, ThreadCall, ThreadFamily, ThreadOutcome, ThreadRef,
+        ThreadReport, ThreadStatus,
+    };
+    let child = SessionId::from(NonZeroU64::MAX);
+    let named = |session: SessionId, title: &str| ThreadRef {
+        session,
+        title: title.to_owned(),
+    };
+    let call = |id: u32, call: ThreadCall| Message::Request {
+        id: RequestId(id),
+        body: RequestBody::Agent(AgentRequest::AsThread {
+            thread: session,
+            call,
+        }),
+    };
+    vec![
+        call(
+            30,
+            ThreadCall::Start(Box::new(StartFromThread {
+                project: Some(crate::ProjectId::from_u128(1)),
+                operation: crate::OperationId::from_u128(30),
+                prompt: "Fix the flaky test".to_owned(),
+                title: Some("Flaky test".to_owned()),
+                model: Some("claude-sonnet-5-5".to_owned()),
+                effort: Some("high".to_owned()),
+                worktree: Some(crate::WorktreeAction::Create {
+                    project: crate::ProjectId::from_u128(2),
+                    directory: ServerPath(b"/work.flaky-test".to_vec()),
+                    branch: "atur-flaky-test".to_owned(),
+                    base: Some("HEAD".to_owned()),
+                }),
+                child: true,
+            })),
+        ),
+        call(
+            31,
+            ThreadCall::Send {
+                to: child,
+                text: "Also check the retry".to_owned(),
+                steer: true,
+            },
+        ),
+        call(
+            32,
+            ThreadCall::Stop {
+                child,
+                cancel: true,
+            },
+        ),
+        call(
+            33,
+            ThreadCall::Status {
+                threads: vec![child],
+                take: true,
+            },
+        ),
+        Message::Reply {
+            id: RequestId(33),
+            body: ReplyBody::Agent(AgentReply::Statuses(vec![ThreadStatus {
+                thread: named(child, "Flaky test"),
+                state: AgentState::Done,
+                background: 0,
+                settled: true,
+                above: false,
+                reports: vec![ThreadReport {
+                    outcome: ThreadOutcome::Failed,
+                    detail: "Usage limit reached".to_owned(),
+                    reply: "The test waits for a port that is taken.".to_owned(),
+                }],
+            }])),
+        },
+        Message::ThreadRecords(vec![
+            crate::ThreadRecord {
+                seq: 50,
+                time: 1_796_000_001_400,
+                event: crate::ThreadEvent::Delegated(named(child, "Flaky test")),
+            },
+            crate::ThreadRecord {
+                seq: 51,
+                time: 1_796_000_001_500,
+                event: crate::ThreadEvent::Prompt(crate::PromptEvent {
+                    text: "\"Flaky test\" finished.".to_owned(),
+                    images: Vec::new(),
+                    steer: false,
+                    from: Some(PromptFrom {
+                        origin: PromptOrigin::Report,
+                        threads: vec![PromptSource {
+                            session: child,
+                            title: "Flaky test".to_owned(),
+                            report: 1,
+                        }],
+                    }),
+                }),
+            },
+        ]),
+        Message::ThreadRecords(vec![crate::ThreadRecord {
+            seq: 52,
+            time: 1_796_000_001_600,
+            event: crate::ThreadEvent::Held(crate::HeldEvent {
+                held: Some(crate::Held {
+                    reason: crate::HeldReason::Turns,
+                    waiting: 1,
+                }),
+            }),
+        }]),
+        Message::Request {
+            id: RequestId(35),
+            body: RequestBody::Agent(AgentRequest::GoOn(session)),
+        },
+        Message::Reply {
+            id: RequestId(34),
+            body: ReplyBody::Agent(AgentReply::Opened(Box::new(crate::ThreadOpened {
+                channel,
+                info: crate::ThreadInfo {
+                    provider: AgentProvider::Claude,
+                    title: "Make the tests pass".to_owned(),
+                    state: AgentState::Working,
+                    agent_session: None,
+                    model: None,
+                    pending: Vec::new(),
+                    terminal: None,
+                    link: None,
+                    settings: None,
+                    queue: crate::QueueEvent::default(),
+                    commands: Vec::new(),
+                    origin: None,
+                    pending_questions: Vec::new(),
+                    background: crate::BackgroundEvent::default(),
+                    family: Some(ThreadFamily {
+                        parent: Some(named(session, "Release 1.2")),
+                        children: vec![named(child, "Flaky test")],
+                    }),
+                    held: Some(crate::Held {
+                        reason: crate::HeldReason::Stopped,
+                        waiting: 2,
+                    }),
+                },
+                records: Vec::new(),
+                more_before: false,
+                restart: None,
+            }))),
         },
     ]
 }

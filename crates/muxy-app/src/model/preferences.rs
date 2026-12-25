@@ -23,7 +23,8 @@ pub(super) struct ServerPreferences {
 }
 
 pub(crate) struct SettingsWindowState {
-    pub(crate) window: WindowHandle<SettingsWindow>,
+    /// `None` while GPUI opens the window, which it does asynchronously.
+    pub(crate) window: Option<WindowHandle<SettingsWindow>>,
     pub(crate) view: Entity<SettingsView>,
 }
 
@@ -59,13 +60,14 @@ impl AppModel {
         self.refresh_browser_profiles();
         self.browsers.import_sources = Self::browser_import_sources();
         if let Some(settings) = &self.settings_window
-            && settings
-                .window
-                .update(cx, |root, window, cx| {
-                    window.activate_window();
-                    root.focus(window, cx);
-                })
-                .is_ok()
+            && settings.window.is_none_or(|handle| {
+                handle
+                    .update(cx, |root, window, cx| {
+                        window.activate_window();
+                        root.focus(window, cx);
+                    })
+                    .is_ok()
+            })
         {
             return;
         }
@@ -122,7 +124,7 @@ impl AppModel {
             }),
             ..crate::window_options()
         };
-        match cx.open_window(options, move |window, cx| {
+        let open = cx.open_window(options, move |window, cx| {
             #[cfg(target_os = "linux")]
             window.set_window_title(&tr!("Atur Terminal Settings"));
             let model = weak.clone();
@@ -133,23 +135,62 @@ impl AppModel {
                 true
             });
             cx.new(|cx| SettingsWindow::new(weak, content, window, cx))
-        }) {
-            Ok(window) => {
-                self.settings_window = Some(SettingsWindowState { window, view });
-                self.dismiss_overlay(cx);
-                self.read_server_settings(cx);
-                self.read_mobile(cx);
-            }
-            Err(error) => {
-                if extensions.read(cx).updating_all() {
-                    self.pending_extension_updates = Some(extensions);
+        });
+        self.settings_window = Some(SettingsWindowState {
+            window: None,
+            view: view.clone(),
+        });
+        self.dismiss_overlay(cx);
+        self.read_server_settings(cx);
+        self.read_mobile(cx);
+        Self::finish_opening_settings(open, view, extensions, cx);
+    }
+
+    /// Records the Settings window once GPUI has opened it.
+    fn finish_opening_settings(
+        open: gpui::Task<gpui::Result<WindowHandle<SettingsWindow>>>,
+        view: Entity<SettingsView>,
+        extensions: Entity<crate::views::settings::extensions::ExtensionsView>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |model, cx| {
+            let opened = open.await;
+            let handle = opened.as_ref().ok().copied();
+            let kept = model.update(cx, |model, cx| {
+                // Settings closed before its window appeared.
+                let current = model
+                    .settings_window
+                    .as_mut()
+                    .filter(|settings| settings.view == view);
+                match (current, opened) {
+                    (Some(settings), Ok(window)) => {
+                        settings.window = Some(window);
+                        true
+                    }
+                    (Some(_), Err(error)) => {
+                        model.settings_window = None;
+                        if extensions.read(cx).updating_all() {
+                            model.pending_extension_updates = Some(extensions);
+                        }
+                        // GPUI opens no window while the app quits.
+                        if model.quitting == Quitting::Idle {
+                            model.fail(
+                                tr!("Could not open Settings: %@", error.to_string()).to_string(),
+                                cx,
+                            );
+                        }
+                        false
+                    }
+                    (None, _) => false,
                 }
-                self.fail(
-                    tr!("Could not open Settings: %@", error.to_string()).to_string(),
-                    cx,
-                );
+            });
+            if !kept.unwrap_or(false)
+                && let Some(handle) = handle
+            {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
-        }
+        })
+        .detach();
     }
 
     pub(crate) fn settings_closed(&mut self, cx: &mut Context<Self>) {

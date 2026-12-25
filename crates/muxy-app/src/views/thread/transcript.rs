@@ -184,6 +184,10 @@ pub(crate) fn visible(records: &[ThreadRecord]) -> std::borrow::Cow<'_, [ThreadR
 
 /// The entries of a thread, built from its records in order.
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "separate facts of the thread"
+)]
 pub(crate) struct Transcript {
     entries: Vec<Entry>,
     /// The work run each entry belongs to, if any.
@@ -239,6 +243,14 @@ pub(crate) struct Transcript {
     settings: Option<muxy_protocol::ThreadSettings>,
     /// The thread's queue after the latest change of it, if any.
     queue: Option<muxy_protocol::QueueEvent>,
+    /// What the agent ran in the background after the latest change, if any.
+    background: Option<muxy_protocol::BackgroundEvent>,
+    /// The threads the records say this one delegated to.
+    children: Vec<muxy_protocol::ThreadRef>,
+    /// What waits for the user after the latest change of it, if any.
+    held: Option<muxy_protocol::HeldEvent>,
+    /// The latest turn ended: only a background subagent can still ask.
+    ended: bool,
     /// The commands the agent offered last, if it said.
     commands: Option<Vec<muxy_protocol::AgentCommand>>,
     /// The agent reported its session, which a terminal can continue.
@@ -250,6 +262,8 @@ pub(crate) struct Transcript {
     turn: Option<u64>,
     /// The prompt record each prompt entry shows.
     prompt_seq: HashMap<usize, u64>,
+    /// The prompts another thread sent, by entry, and who sent them.
+    senders: HashMap<usize, muxy_protocol::PromptFrom>,
     /// The turn (by its prompt record) each reply entry belongs to.
     reply_turn: HashMap<usize, u64>,
     /// The last reply entry of each turn.
@@ -321,6 +335,21 @@ impl Transcript {
         self.queue.as_ref()
     }
 
+    /// What the agent runs in the background, if the records say.
+    pub(crate) fn background(&self) -> Option<&muxy_protocol::BackgroundEvent> {
+        self.background.as_ref()
+    }
+
+    /// The threads the records say this one delegated to, oldest first.
+    pub(crate) fn children(&self) -> &[muxy_protocol::ThreadRef] {
+        &self.children
+    }
+
+    /// What the records say waits for the user, if they say.
+    pub(crate) fn held(&self) -> Option<muxy_protocol::HeldEvent> {
+        self.held
+    }
+
     pub(crate) fn link<'a>(&'a self, opened: Option<&'a ThreadLink>) -> Option<&'a ThreadLink> {
         if self.relinked {
             self.link.as_ref()
@@ -332,6 +361,11 @@ impl Transcript {
     /// The record number of the prompt the entry `index` shows.
     pub(crate) fn prompt_record(&self, index: usize) -> Option<u64> {
         self.prompt_seq.get(&index).copied()
+    }
+
+    /// Who sent the prompt at entry `index`, when another thread did.
+    pub(crate) fn sender(&self, index: usize) -> Option<&muxy_protocol::PromptFrom> {
+        self.senders.get(&index)
     }
 
     /// Where the files from before a restore are kept, when the notice
@@ -445,11 +479,22 @@ impl Transcript {
             ThreadEvent::Prompt(prompt) => {
                 self.failed = false;
                 let mut last = None;
+                // The sender heads the message itself; a message of images
+                // only has no bubble to put it in.
+                let headed =
+                    prompt.from.is_some() && (!prompt.text.is_empty() || prompt.images.is_empty());
+                if let Some(from) = prompt.from.as_ref().filter(|_| !headed) {
+                    last = Some(self.push(Entry::Notice(Tone::Info, super::family::sender(from))));
+                }
                 for image in &prompt.images {
                     last = Some(self.push(Entry::PromptImage(image.clone())));
                 }
                 if !prompt.text.is_empty() || last.is_none() {
-                    last = Some(self.push(Entry::Prompt(prompt.text.clone())));
+                    let index = self.push(Entry::Prompt(prompt.text.clone()));
+                    if let Some(from) = prompt.from.as_ref().filter(|_| headed) {
+                        self.senders.insert(index, from.clone());
+                    }
+                    last = Some(index);
                 }
                 if !prompt.steer {
                     self.turn_hint = Some(super::diff::hint(&prompt.text));
@@ -468,7 +513,19 @@ impl Transcript {
                 }
                 last
             }
+            ThreadEvent::Delegated(child) => {
+                self.children.push(child.clone());
+                Some(self.push(Entry::Notice(
+                    Tone::Info,
+                    muxy_ui::tr!("Delegated to %@", child.title.as_str()).to_string(),
+                )))
+            }
+            ThreadEvent::Held(held) => {
+                self.held = Some(*held);
+                None
+            }
             ThreadEvent::TurnStarted(_) => {
+                self.ended = false;
                 self.turn_diff = None;
                 self.built.clear();
                 self.turn_count += 1;
@@ -498,6 +555,8 @@ impl Transcript {
                 None
             }
             ThreadEvent::Rewound(rewound) => {
+                // The server stopped the agent to go back.
+                self.background = Some(muxy_protocol::BackgroundEvent::default());
                 // What was hidden can't be gone back to any more.
                 self.checkpoints.retain(|prompt, _| *prompt < rewound.to);
                 let mut text = muxy_ui::tr!("Went back to an earlier message").to_string();
@@ -657,7 +716,24 @@ impl Transcript {
                 }
                 Some(self.push(Entry::Compacted(compacted.automatic)))
             }
-            ThreadEvent::UsageLimit(limit) => Some(self.push(Entry::Limit(*limit))),
+            ThreadEvent::UsageLimit(limit) => {
+                // The agent repeats a limit that stands; the line shows once
+                // until the user writes again.
+                let same = |other: &muxy_protocol::UsageLimitEvent| {
+                    other.reached == limit.reached
+                        && (other.resets_at == limit.resets_at
+                            // Nothing new when it adds no time to a reached one.
+                            || (limit.reached && limit.resets_at == 0))
+                        && (limit.reached || other.used_percent == limit.used_percent)
+                };
+                let repeated = self
+                    .entries
+                    .iter()
+                    .rev()
+                    .take_while(|entry| !matches!(entry, Entry::Prompt(_)))
+                    .any(|entry| matches!(entry, Entry::Limit(other) if same(other)));
+                (!repeated).then(|| self.push(Entry::Limit(*limit)))
+            }
             ThreadEvent::Title(title) => {
                 self.title = Some(title.text.clone());
                 None
@@ -666,7 +742,12 @@ impl Transcript {
                 Some(self.push(Entry::Notice(Tone::Warning, warning.text.clone())))
             }
             ThreadEvent::TurnFinished(finished) => {
-                self.state = Some(AgentState::Done);
+                self.ended = true;
+                self.state = Some(if self.pending.is_empty() {
+                    AgentState::Done
+                } else {
+                    AgentState::Blocked
+                });
                 self.turn_diff = None;
                 self.built.clear();
                 self.turn_hint = None;
@@ -718,6 +799,7 @@ impl Transcript {
                 }
             }
             ThreadEvent::Exited(exited) => {
+                self.background = Some(muxy_protocol::BackgroundEvent::default());
                 self.state = Some(AgentState::Idle);
                 self.turn_diff = None;
                 self.built.clear();
@@ -766,6 +848,10 @@ impl Transcript {
                 self.queue = Some(queue.clone());
                 None
             }
+            ThreadEvent::Background(background) => {
+                self.background = Some(background.clone());
+                None
+            }
             ThreadEvent::Commands(commands) => {
                 self.commands = Some(commands.commands.clone());
                 None
@@ -798,7 +884,8 @@ impl Transcript {
                 self.ready = true;
                 None
             }
-            ThreadEvent::Unrecognized(_) => None,
+            // The header reads the pull requests again.
+            ThreadEvent::PullRequests(_) | ThreadEvent::Unrecognized(_) => None,
         }
     }
 
@@ -897,7 +984,11 @@ impl Transcript {
             && self.pending_questions.is_empty()
             && self.state == Some(AgentState::Blocked)
         {
-            self.state = Some(AgentState::Working);
+            self.state = Some(if self.ended {
+                AgentState::Done
+            } else {
+                AgentState::Working
+            });
         }
     }
 
@@ -1041,93 +1132,6 @@ pub(crate) fn diff_line(line: &str) -> DiffLine {
     }
 }
 
-/// Text split into prose and fenced code blocks, for showing replies.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Block<'a> {
-    Prose(&'a str),
-    Code(&'a str),
-}
-
-pub(crate) fn blocks(text: &str) -> Vec<Block<'_>> {
-    let mut blocks = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("```") {
-        let prose = rest[..start].trim_end_matches('\n');
-        if !prose.trim().is_empty() {
-            blocks.push(Block::Prose(prose));
-        }
-        let after = &rest[start + 3..];
-        // The fence's language name runs to the end of its line.
-        let body_start = after.find('\n').map_or(after.len(), |at| at + 1);
-        let body = &after[body_start..];
-        if let Some(end) = body.find("```") {
-            blocks.push(Block::Code(body[..end].trim_end_matches('\n')));
-            rest = body[end + 3..].trim_start_matches('\n');
-        } else {
-            // Still streaming: the fence closes later.
-            blocks.push(Block::Code(body.trim_end_matches('\n')));
-            rest = "";
-        }
-    }
-    if !rest.trim().is_empty() {
-        blocks.push(Block::Prose(rest.trim_matches('\n')));
-    }
-    blocks
-}
-
-/// One line of a reply's prose, by how markdown reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Line<'a> {
-    /// `#` to `######`, with its level.
-    Heading(usize, &'a str),
-    /// `- `, `* ` or `+ `, with its indent in spaces.
-    Bullet(usize, &'a str),
-    /// `1. `, with its number as written and its indent.
-    Numbered(usize, &'a str, &'a str),
-    Quote(&'a str),
-    /// A rule (`---`).
-    Rule,
-    Blank,
-    Text(&'a str),
-}
-
-pub(crate) fn lines(prose: &str) -> Vec<Line<'_>> {
-    prose
-        .lines()
-        .map(|line| {
-            let indent = line.len() - line.trim_start().len();
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                return Line::Blank;
-            }
-            if trimmed.chars().all(|c| c == '-' || c == '*' || c == '_') && trimmed.len() >= 3 {
-                return Line::Rule;
-            }
-            let hashes = trimmed.chars().take_while(|c| *c == '#').count();
-            if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
-                return Line::Heading(hashes, trimmed[hashes..].trim());
-            }
-            for marker in ["- ", "* ", "+ "] {
-                if let Some(rest) = trimmed.strip_prefix(marker) {
-                    return Line::Bullet(indent, rest);
-                }
-            }
-            let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
-            if digits > 0 && trimmed[digits..].starts_with(". ") {
-                return Line::Numbered(
-                    indent,
-                    &trimmed[..digits],
-                    trimmed[digits + 2..].trim_start(),
-                );
-            }
-            if let Some(rest) = trimmed.strip_prefix('>') {
-                return Line::Quote(rest.trim_start());
-            }
-            Line::Text(trimmed)
-        })
-        .collect()
-}
-
 /// A part of a prompt: a run of `>` lines or a run of other lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PromptPart {
@@ -1163,43 +1167,6 @@ pub(crate) fn prompt_parts(text: &str) -> Vec<PromptPart> {
             }
         })
         .collect()
-}
-
-/// How a stretch of inline text is styled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Inline {
-    Bold,
-    Code,
-}
-
-/// Inline markdown: the text with `**bold**` and `` `code` `` markers taken
-/// out, and the ranges of the result they styled. A marker without its
-/// closing half stays as written.
-pub(crate) fn inline(text: &str) -> (String, Vec<(std::ops::Range<usize>, Inline)>) {
-    let mut out = String::with_capacity(text.len());
-    let mut styles = Vec::new();
-    let mut rest = text;
-    while !rest.is_empty() {
-        let next = [("`", Inline::Code), ("**", Inline::Bold)]
-            .into_iter()
-            .filter_map(|(marker, style)| {
-                let open = rest.find(marker)?;
-                let close = rest[open + marker.len()..].find(marker)?;
-                (close > 0).then_some((open, close, marker, style))
-            })
-            .min_by_key(|(open, ..)| *open);
-        let Some((open, close, marker, style)) = next else {
-            out.push_str(rest);
-            break;
-        };
-        out.push_str(&rest[..open]);
-        let inner = &rest[open + marker.len()..open + marker.len() + close];
-        let start = out.len();
-        out.push_str(inner);
-        styles.push((start..out.len(), style));
-        rest = &rest[open + marker.len() * 2 + close..];
-    }
-    (out, styles)
 }
 
 #[cfg(test)]
@@ -1328,6 +1295,7 @@ mod tests {
                 text: "fix".into(),
                 images: Vec::new(),
                 steer: false,
+                from: None,
             }),
             ThreadEvent::TurnStarted(TurnStartedEvent {}),
             ThreadEvent::ReasoningDelta(text("r", "hm")),
@@ -1492,25 +1460,6 @@ mod tests {
     }
 
     #[test]
-    fn replies_split_into_prose_and_code() {
-        assert_eq!(
-            blocks("Run:\n```sh\nmake\n```\nDone."),
-            [
-                Block::Prose("Run:"),
-                Block::Code("make"),
-                Block::Prose("Done.")
-            ]
-        );
-        assert_eq!(
-            blocks("a\n```rust\nfn x"),
-            [Block::Prose("a"), Block::Code("fn x")]
-        );
-        assert_eq!(diff_line("@@ -1 +1 @@"), DiffLine::Hunk);
-        assert_eq!(diff_line("+++ b/x"), DiffLine::File);
-        assert_eq!(diff_line("-x"), DiffLine::Removed);
-    }
-
-    #[test]
     fn an_image_is_its_own_entry() {
         let image = muxy_protocol::ImageEvent {
             item: "toolu_1".to_owned(),
@@ -1551,11 +1500,13 @@ mod tests {
                 text: "look".into(),
                 images: vec![image.clone()],
                 steer: false,
+                from: None,
             }),
             ThreadEvent::Prompt(PromptEvent {
                 text: String::new(),
                 images: vec![image.clone()],
                 steer: true,
+                from: None,
             }),
             ThreadEvent::Queue(muxy_protocol::QueueEvent::default()),
             ThreadEvent::Queue(queue.clone()),
@@ -1624,29 +1575,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn markdown_lines_and_inline_styles_read_as_written() {
-        assert_eq!(
-            lines("## Plan\n\n- first\n  * nested\n3. third\n> quote\n---\nplain"),
-            [
-                Line::Heading(2, "Plan"),
-                Line::Blank,
-                Line::Bullet(0, "first"),
-                Line::Bullet(2, "nested"),
-                Line::Numbered(0, "3", "third"),
-                Line::Quote("quote"),
-                Line::Rule,
-                Line::Text("plain"),
-            ]
-        );
-        assert_eq!(lines("#hashtag")[0], Line::Text("#hashtag"));
-        let (text, styles) = inline("Run `cargo test` then **ship** it");
-        assert_eq!(text, "Run cargo test then ship it");
-        assert_eq!(styles, [(4..14, Inline::Code), (20..24, Inline::Bold)]);
-        assert_eq!(inline("a ** b and `x").0, "a ** b and `x", "unclosed stays");
-        assert_eq!(inline("`**not bold**`").1, [(0..12, Inline::Code)]);
-    }
-
     /// A failed turn whose reply says the same shows it once, as the error,
     /// and the transcript knows the turn failed until the next prompt.
     #[test]
@@ -1657,6 +1585,7 @@ mod tests {
                 text: "hi".into(),
                 images: Vec::new(),
                 steer: false,
+                from: None,
             }),
             ThreadEvent::Text(ItemText {
                 item: "m1".into(),
@@ -1700,6 +1629,7 @@ mod tests {
                     text: "go".into(),
                     images: Vec::new(),
                     steer: false,
+                    from: None,
                 }),
             ),
             at(2, 1_000, tool("t1")),
@@ -1928,6 +1858,7 @@ mod tests {
                 text: text.into(),
                 images: Vec::new(),
                 steer,
+                from: None,
             })
         };
         let diff = |text: &str| ThreadEvent::TurnDiff(TurnDiffEvent { diff: text.into() });
@@ -2011,6 +1942,7 @@ mod tests {
                 text: "fix it".into(),
                 images: Vec::new(),
                 steer: false,
+                from: None,
             }),
             ThreadEvent::TurnStarted(TurnStartedEvent {}),
         ];
@@ -2099,6 +2031,7 @@ mod tests {
                 text: "fix it".into(),
                 images: Vec::new(),
                 steer: false,
+                from: None,
             }),
             ThreadEvent::TurnStarted(TurnStartedEvent {}),
             edit("e1", "a.rs", "x"),
@@ -2128,5 +2061,104 @@ mod tests {
             },
         )]));
         assert!(transcript.turns().is_empty());
+    }
+
+    fn prompt_from(
+        text: &str,
+        images: usize,
+        from: Option<muxy_protocol::PromptFrom>,
+    ) -> ThreadEvent {
+        ThreadEvent::Prompt(PromptEvent {
+            text: text.into(),
+            images: (0..images)
+                .map(|n| muxy_protocol::ImageEvent {
+                    item: format!("i{n}"),
+                    hash: format!("h{n}"),
+                    size: 1,
+                    width: 1,
+                    height: 1,
+                    thumbnail_size: 1,
+                })
+                .collect(),
+            steer: false,
+            from,
+        })
+    }
+
+    fn from_thread() -> muxy_protocol::PromptFrom {
+        muxy_protocol::PromptFrom {
+            origin: muxy_protocol::PromptOrigin::Message,
+            threads: vec![muxy_protocol::PromptSource {
+                session: muxy_protocol::SessionId::new(7).expect("session"),
+                title: "Other".into(),
+                report: 0,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_message_from_another_thread_carries_its_sender_instead_of_a_notice() {
+        let mut transcript = Transcript::default();
+        transcript.apply(&records(vec![
+            prompt_from("mine", 0, None),
+            prompt_from("theirs", 0, Some(from_thread())),
+        ]));
+        let entries = transcript.entries();
+        assert_eq!(entries.len(), 2, "no extra line for the sender");
+        assert_eq!(transcript.sender(0), None);
+        let sender = transcript.sender(1).expect("sender");
+        assert_eq!(sender.threads[0].title, "Other");
+        assert_eq!(entries[1], Entry::Prompt("theirs".into()));
+    }
+
+    #[test]
+    fn a_message_of_images_only_has_no_bubble_so_its_sender_stays_a_line() {
+        let mut transcript = Transcript::default();
+        transcript.apply(&records(vec![prompt_from("", 1, Some(from_thread()))]));
+        assert!(matches!(
+            transcript.entries(),
+            [Entry::Notice(Tone::Info, _), Entry::PromptImage(_)]
+        ));
+        assert_eq!(transcript.sender(0), None);
+    }
+
+    #[test]
+    fn a_usage_limit_that_stands_shows_once_until_the_user_writes_again() {
+        use muxy_protocol::UsageLimitEvent;
+        let limit = |reached, used_percent, resets_at| {
+            ThreadEvent::UsageLimit(UsageLimitEvent {
+                reached,
+                used_percent,
+                resets_at,
+            })
+        };
+        let mut transcript = Transcript::default();
+        transcript.apply(&records(vec![
+            prompt_from("go", 0, None),
+            limit(false, 80, 0),
+            limit(false, 80, 0),
+            limit(false, 90, 0),
+            limit(true, 100, 5_000),
+            limit(true, 100, 5_000),
+            // Reached, with no time to add to the one above.
+            limit(true, 0, 0),
+        ]));
+        let limits = transcript
+            .entries()
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Limit(_)))
+            .count();
+        assert_eq!(limits, 3, "80%, 90%, reached");
+        transcript.apply(&[ThreadRecord {
+            seq: 100,
+            time: 0,
+            event: prompt_from("again", 0, None),
+        }]);
+        transcript.apply(&[ThreadRecord {
+            seq: 101,
+            time: 0,
+            event: limit(true, 100, 5_000),
+        }]);
+        assert!(matches!(transcript.entries().last(), Some(Entry::Limit(_))));
     }
 }

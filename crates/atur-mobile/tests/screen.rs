@@ -607,7 +607,9 @@ fn pictures(credential: &Value, desktop: &Desktop) -> TestResult {
     let rgba = phone.picture([200, 30, 60], WIDTH, HEIGHT)?;
     assert_eq!(rgba.len(), WIDTH * HEIGHT * 4);
     assert!(
-        rgba.chunks_exact(4)
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| pixel[..3] == [200, 30, 60] && pixel[3] == 255)
     );
     desktop.set_colour([10, 200, 90])?;

@@ -54,9 +54,9 @@ const CODEX_FAST_TIERS: [&str; 2] = ["fast", "priority"];
 /// The Codex service tier of its standard speed.
 const CODEX_STANDARD_TIER: &str = "default";
 /// How long an agent's listed models are kept before it is asked again.
-const PROBE_AGAIN: Duration = Duration::from_secs(60 * 60);
+const PROBE_AGAIN: Duration = Duration::from_hours(1);
 /// How long after a failed listing the agent is asked again.
-const PROBE_RETRY: Duration = Duration::from_secs(10 * 60);
+const PROBE_RETRY: Duration = Duration::from_mins(10);
 /// How long an agent may take to list its models.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The agents that list their models.
@@ -199,6 +199,11 @@ pub(crate) struct Agents {
     claude_home: Option<PathBuf>,
     /// The models the agents listed.
     probes: Arc<Mutex<Probes>>,
+    /// The program that serves Atur's tools to agents, and the server's
+    /// socket, which it connects to.
+    tools: std::sync::OnceLock<(PathBuf, PathBuf)>,
+    /// The server is stopping: no agent starts any more.
+    stopping: std::sync::atomic::AtomicBool,
     /// A stand-in for every agent, in tests.
     #[cfg(test)]
     pub(crate) fake: Mutex<Option<AgentSpec>>,
@@ -213,11 +218,70 @@ impl Agents {
             zai: root.join("zai"),
             claude_home: None,
             probes: Arc::default(),
+            tools: std::sync::OnceLock::new(),
+            stopping: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             fake: Mutex::default(),
             #[cfg(test)]
             places: Mutex::default(),
         }
+    }
+
+    pub(super) fn stop_starting(&self) {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.stopping.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn offer_tools(&self, program: PathBuf, socket: PathBuf) {
+        let _ = self.tools.set((program, socket));
+    }
+
+    /// Gives the agent of `thread` Atur's own tools, beside the MCP servers
+    /// the user set up. Says what is wrong when they are missing.
+    pub(crate) fn add_tools(
+        &self,
+        spec: &mut AgentSpec,
+        thread: muxy_protocol::SessionId,
+    ) -> Option<String> {
+        let (program, socket) = self.tools.get()?;
+        if spec.kind == atur_agent::AgentKind::Acp {
+            return None;
+        }
+        if !program.is_file() {
+            return Some(format!(
+                "The agent runs without Atur's tools, so it can't start or prompt other threads: {} is missing",
+                program.display()
+            ));
+        }
+        spec.tools = Some(atur_agent::ToolServer {
+            name: muxy_protocol::AGENT_TOOLS_SERVER.to_owned(),
+            program: program.to_string_lossy().into_owned(),
+            args: vec!["mcp".to_owned()],
+            env: vec![
+                (
+                    muxy_protocol::AGENT_TOOLS_THREAD_VARIABLE.to_owned(),
+                    format!("{:x}", thread.get()),
+                ),
+                (
+                    muxy_protocol::AGENT_TOOLS_SOCKET_VARIABLE.to_owned(),
+                    socket.to_string_lossy().into_owned(),
+                ),
+            ],
+            allowed: muxy_protocol::AGENT_TOOLS_ALLOWED
+                .map(str::to_owned)
+                .to_vec(),
+            // With full access nothing asks.
+            asked: if spec.access == Access::Full && !spec.plan {
+                Vec::new()
+            } else {
+                muxy_protocol::AGENT_TOOLS_ASKED.map(str::to_owned).to_vec()
+            },
+        });
+        None
     }
 
     pub(crate) fn set_claude_home(&mut self, folder: Option<PathBuf>) {
@@ -717,8 +781,7 @@ fn find_program(program: &str) -> Option<PathBuf> {
         .into_iter()
         .map(PathBuf::from);
     std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .unwrap_or_default()
+        .map_or_default(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .into_iter()
         .chain(extra)
         .chain(system)

@@ -62,30 +62,7 @@ impl AppModel {
             self.open_url_in_browser(url.clone(), cx);
             return;
         }
-        if let Target::File(file) = &target
-            && let Ok(relative) = file.path.strip_prefix(&context.project_directory)
-            && let Some(relative) = relative.to_str()
-            && let Some((owner, opener)) = self.chosen_file_opener(relative)
-        {
-            let mut data = serde_json::json!({
-                "filePath": relative,
-                "source": "terminal",
-                "replaceable": false,
-            });
-            if let Some(line) = file.line {
-                data["line"] = line.into();
-            }
-            if let Some(column) = file.column {
-                data["column"] = column.into();
-            }
-            let descriptor = muxy_app_core::webview::WebviewDescriptor {
-                owner,
-                kind: opener.tab_type,
-                data,
-            };
-            if let Err(error) = self.open_webview_tab(descriptor, opener.singleton, cx) {
-                self.fail(tr!("Could not open file: %@", &error).to_string(), cx);
-            }
+        if self.open_with_extension(&context, &target, cx) {
             return;
         }
         if let Target::File(file) = &target
@@ -95,10 +72,79 @@ impl AppModel {
             return;
         }
         let settings = self.settings.openers.clone();
-        let result = crate::opener::submit(move || {
-            crate::opener::open(&OpenRequest { target, context }, &settings)
+        self.run_opener(
+            move || crate::opener::open(&OpenRequest { target, context }, &settings),
+            cx,
+        );
+    }
+
+    /// Like [`Self::open_target`], for a file of this computer that an
+    /// agent named: it is shown, never run.
+    pub(super) fn open_linked_target(
+        &mut self,
+        context: OpenContext,
+        target: Target,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_with_extension(&context, &target, cx) {
+            return;
+        }
+        let settings = self.settings.openers.clone();
+        self.run_opener(
+            move || crate::opener::open_linked(&OpenRequest { target, context }, &settings),
+            cx,
+        );
+    }
+
+    /// Opens a file of the project in the extension chosen for files, if one
+    /// is.
+    fn open_with_extension(
+        &mut self,
+        context: &OpenContext,
+        target: &Target,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Target::File(file) = target else {
+            return false;
+        };
+        let Ok(relative) = file.path.strip_prefix(&context.project_directory) else {
+            return false;
+        };
+        let Some(relative) = relative.to_str() else {
+            return false;
+        };
+        let Some((owner, opener)) = self.chosen_file_opener(relative) else {
+            return false;
+        };
+        let mut data = serde_json::json!({
+            "filePath": relative,
+            "source": "terminal",
+            "replaceable": false,
         });
-        match result {
+        if let Some(line) = file.line {
+            data["line"] = line.into();
+        }
+        if let Some(column) = file.column {
+            data["column"] = column.into();
+        }
+        let descriptor = muxy_app_core::webview::WebviewDescriptor {
+            owner,
+            kind: opener.tab_type,
+            data,
+        };
+        if let Err(error) = self.open_webview_tab(descriptor, opener.singleton, cx) {
+            self.fail(tr!("Could not open file: %@", &error).to_string(), cx);
+        }
+        true
+    }
+
+    /// Runs an opener on its worker and says why it failed, if it did.
+    fn run_opener(
+        &mut self,
+        open: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::opener::submit(open) {
             Ok(result) => cx
                 .spawn(async move |model, cx| {
                     if let Ok(Err(error)) = result.recv().await {

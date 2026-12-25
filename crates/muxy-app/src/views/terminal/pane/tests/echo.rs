@@ -6,7 +6,7 @@ fn pane(window: &mut Window, cx: &mut Context<TerminalPane>) -> TerminalPane {
     terminal.options.local_echo = muxy_app_core::settings::LocalEcho::Always;
     let mut pane = TerminalPane::new(Palette::new(true), terminal, cx);
     prepare_mouse(&mut pane);
-    pane.focus.focus(window);
+    pane.focus.focus(window, cx);
     pane
 }
 

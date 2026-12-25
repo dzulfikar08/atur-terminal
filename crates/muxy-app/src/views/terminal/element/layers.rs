@@ -17,12 +17,12 @@ struct PathGroup {
 }
 
 enum Shapes {
-    Paths(Vec<(Path<Pixels>, Hsla)>),
+    Paths(Vec<(Path, Hsla)>),
     Dots(Vec<(Bounds<Pixels>, Hsla)>),
 }
 
 impl Paths {
-    pub(super) fn push(&mut self, path: (Path<Pixels>, Hsla)) {
+    pub(super) fn push(&mut self, path: (Path, Hsla)) {
         self.groups.push(PathGroup {
             bounds: None,
             shapes: Shapes::Paths(vec![path]),
@@ -30,11 +30,7 @@ impl Paths {
     }
 
     #[cfg(test)]
-    pub(super) fn extend_disjoint(
-        &mut self,
-        bounds: Bounds<Pixels>,
-        paths: Vec<(Path<Pixels>, Hsla)>,
-    ) {
+    pub(super) fn extend_disjoint(&mut self, bounds: Bounds<Pixels>, paths: Vec<(Path, Hsla)>) {
         if paths.is_empty() {
             return;
         }
@@ -94,22 +90,34 @@ impl Paths {
                             continue;
                         }
                         painted += 1;
-                        window.paint_quad(
-                            fill(bounds, color.unwrap_or(original))
-                                .corner_radii(bounds.size.width / 2.0),
-                        );
+                        window.paint_quad(dot(bounds, color.unwrap_or(original)));
                     }
                     crate::profiler::count(crate::profiler::Metric::PaintDots, painted);
                 }
             };
-            if layered && let Some(bounds) = group.bounds {
+            if layered && group.bounds.is_some() {
                 crate::profiler::count(crate::profiler::Metric::PaintLayers, 1);
-                window.paint_layer(bounds, paint);
+                window.paint_layer(paint);
             } else {
                 paint(window);
             }
         }
     }
+}
+
+/// A round dot drawn as a border wider than its radius around nothing. It
+/// looks the same as a filled round quad, pixel for pixel, but GPUI 0.3 sends
+/// it to the GPU as one quad instead of splitting it into five.
+fn dot(bounds: Bounds<Pixels>, color: Hsla) -> gpui::PaintQuad {
+    let radius = bounds.size.width / 2.0;
+    gpui::quad(
+        bounds,
+        radius,
+        gpui::transparent_black(),
+        radius + gpui::px(1.0),
+        color,
+        gpui::BorderStyle::Solid,
+    )
 }
 
 pub(super) fn quads(
@@ -120,7 +128,7 @@ pub(super) fn quads(
 ) {
     crate::profiler::count(crate::profiler::Metric::PaintQuads, quads.len());
     while let Some(&(first, _)) = quads.first() {
-        let (count, bounds) = if layered {
+        let (count, _) = if layered {
             disjoint_prefix(quads)
         } else {
             (quads.len(), first)
@@ -134,7 +142,7 @@ pub(super) fn quads(
         };
         if layered {
             crate::profiler::count(crate::profiler::Metric::PaintLayers, 1);
-            window.paint_layer(bounds, paint);
+            window.paint_layer(paint);
         } else {
             paint(window);
         }
@@ -219,7 +227,7 @@ impl QuadLayers {
                 continue;
             }
             crate::profiler::count(crate::profiler::Metric::PaintLayers, 1);
-            window.paint_layer(layer.bounds, |window| {
+            window.paint_layer(|window| {
                 for &index in &layer.indices {
                     let (bounds, original) = quads[index];
                     window.paint_quad(fill(bounds, color.unwrap_or(original)));

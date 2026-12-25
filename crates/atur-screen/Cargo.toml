@@ -19,3 +19,6 @@ log = "0.4"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 core-video = { version = "0.4.3", features = ["metal"] }
+# The pixel buffer type GPUI paints surfaces from.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }

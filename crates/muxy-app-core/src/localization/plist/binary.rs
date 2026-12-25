@@ -94,7 +94,9 @@ impl<'a> Binary<'a> {
                 self.charge(bytes.len().checked_mul(2).ok_or(INVALID)?)?;
                 let text = char::decode_utf16(
                     bytes
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|pair| u16::from_be_bytes([pair[0], pair[1]])),
                 )
                 .collect::<Result<String, _>>()

@@ -18,7 +18,7 @@ mod worktrees;
 
 pub use worktrees::{
     DEFAULT_WORKTREE_FOLDER, SUGGESTED_WORKTREE_TEMPLATE, WorktreeLocation, WorktreeSettings,
-    sanitized_component,
+    sanitized_component, worktree_branch,
 };
 
 pub use appearance::{

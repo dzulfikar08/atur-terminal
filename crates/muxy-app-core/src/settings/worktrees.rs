@@ -187,6 +187,42 @@ impl Settings {
     }
 }
 
+/// A branch name for the worktree of a thread that starts with `prompt`: its
+/// first line as a slug, or `atur-thread` for a prompt without words, made
+/// unique among the `taken` names. `attempt` moves the name on after a try
+/// that Git refused.
+pub fn worktree_branch(prompt: &str, taken: impl Fn(&str) -> bool, attempt: u32) -> String {
+    let line = prompt.lines().find(|line| !line.trim().is_empty());
+    let mut slug = String::new();
+    for c in line.unwrap_or_default().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let slug: String = slug.chars().take(40).collect();
+    let slug = slug.trim_end_matches('-');
+    let base = if slug.is_empty() {
+        "atur-thread".to_owned()
+    } else {
+        format!("atur-{slug}")
+    };
+    let mut number = attempt.max(1);
+    loop {
+        let name = if number == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{number}")
+        };
+        if !taken(&name) {
+            return name;
+        }
+        number += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

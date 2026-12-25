@@ -3,7 +3,7 @@ use super::Icon;
 #[cfg(target_os = "macos")]
 use super::sfsymbol;
 use gpui::{App, Hsla, Pixels, RenderImage, Rgba, SharedString, px};
-use image::{Frame, RgbaImage};
+use image::RgbaImage;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -191,12 +191,14 @@ fn rasterize_svg(bytes: &[u8], point_size: f32, scale: f32, cx: &App) -> Option<
         let _ = write!(document, "%{byte:02X}");
     }
     document.push_str(r#""/></svg>"#);
-    let image = gpui::Image::from_bytes(gpui::ImageFormat::Svg, document.into_bytes())
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::SVG, document.into_bytes())
         .to_image_data(cx.svg_renderer())
         .ok()?;
     let alpha: Vec<u8> = image
         .as_bytes(0)?
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|pixel| pixel[3])
         .collect();
     // An SVG that could not be read draws nothing.
@@ -221,7 +223,7 @@ fn compose(mask: &Mask, color: Hsla) -> RenderImage {
         let coverage = (f32::from(mask.alpha[index]) / 255.0) * tint_alpha;
         pixel.0 = [b, g, r, channel(coverage)];
     }
-    RenderImage::new([Frame::new(buffer)])
+    crate::bgra::render_image(buffer)
 }
 
 fn pack(color: Hsla) -> u32 {
@@ -254,7 +256,9 @@ mod tests {
                 (0..16)
                     .filter(|row| {
                         bytes[row * 64..(row + 1) * 64]
-                            .chunks_exact(4)
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
                             .any(|pixel| pixel[3] != 0)
                     })
                     .collect(),
@@ -299,12 +303,12 @@ mod tests {
         );
         // The renderer follows the reference when the SVG is the document.
         let followed = cx.update(|cx| {
-            gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.clone().into_bytes())
+            gpui::Image::from_bytes(gpui::ImageFormat::SVG, svg.clone().into_bytes())
                 .to_image_data(cx.svg_renderer())
                 .is_ok_and(|image| {
-                    image
-                        .as_bytes(0)
-                        .is_some_and(|bytes| bytes.chunks_exact(4).any(|pixel| pixel[3] != 0))
+                    image.as_bytes(0).is_some_and(|bytes| {
+                        bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0)
+                    })
                 })
         });
         let drawn = inked_rows("reference", &svg, cx);

@@ -4,9 +4,12 @@
 //! Each shell the server starts carries `ATUR_TERM_SERVER_ID` and
 //! `ATUR_TERM_SESSION_ID`, and the programs it runs inherit them, so the
 //! agent is the oldest process with this session's variables that reads as
-//! Claude Code or Codex. Only Linux lets one process read another's
-//! environment (`/proc/<pid>/environ`); elsewhere nothing is found and the
-//! caller falls back to the server's own environment.
+//! Claude Code or Codex. Linux lets one process read another's environment
+//! (`/proc/<pid>/environ`), and so does macOS (`KERN_PROCARGS2`) for the
+//! user's own processes, except programs that come with macOS, whose
+//! environment it hides. Claude Code, Codex and the runtimes they are
+//! installed with are none of those. Where nothing is found the caller falls
+//! back to the server's own environment.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -23,7 +26,7 @@ pub(crate) struct AgentProcess {
 }
 
 /// Variables kept from the agent's environment.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 const KEPT: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME"];
 
 impl AgentProcess {
@@ -103,7 +106,7 @@ pub(crate) fn resume_argument(provider: AgentProvider, args: &[String]) -> Optio
 
 /// Whether an environment (`NAME=value` entries split by NUL) is that of
 /// `session` of the server `server`, and the variables kept from it.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn read_environment(
     environment: &[u8],
     server: &str,
@@ -128,6 +131,17 @@ fn read_environment(
         }
     }
     (ours.0 && ours.1).then_some(kept)
+}
+
+/// Whether a process reads as `provider`; Z.ai is Claude Code too.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+fn runs(name: &str, args: &[String], provider: AgentProvider) -> bool {
+    let plain = |provider| match provider {
+        AgentProvider::Zai => AgentProvider::Claude,
+        other => other,
+    };
+    crate::detection::identify(name, args)
+        .is_some_and(|detected| plain(detected) == plain(provider))
 }
 
 /// The oldest process of `session` that runs `provider`.
@@ -157,14 +171,7 @@ pub(crate) fn find(
                 .collect();
             let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
             let name = stat.get(stat.find('(')? + 1..stat.rfind(')')?)?.to_owned();
-            let detected = crate::detection::identify(&name, &args)?;
-            let same = detected == provider
-                || matches!(
-                    (detected, provider),
-                    (AgentProvider::Claude, AgentProvider::Zai)
-                        | (AgentProvider::Zai, AgentProvider::Claude)
-                );
-            if !same {
+            if !runs(&name, &args, provider) {
                 return None;
             }
             let ticks = start_ticks(&stat);
@@ -184,7 +191,27 @@ pub(crate) fn find(
         .map(|(_, process)| process)
 }
 
-#[cfg(not(target_os = "linux"))]
+/// The oldest process of `session` that runs `provider`.
+#[cfg(target_os = "macos")]
+pub(crate) fn find(
+    server: &str,
+    session: SessionId,
+    provider: AgentProvider,
+) -> Option<AgentProcess> {
+    crate::session::processes()
+        .filter(|process| runs(&process.name, &process.args, provider))
+        .filter_map(|process| {
+            let env = read_environment(&process.environment, server, session)?;
+            Some(AgentProcess {
+                args: process.args,
+                env,
+                started: Some(process.started),
+            })
+        })
+        .min_by_key(|process| process.started)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn find(
     _server: &str,
     _session: SessionId,
@@ -282,6 +309,55 @@ mod tests {
             read_environment(environment, "srv", SessionId::new(4).unwrap()),
             None
         );
+    }
+
+    /// A process like an agent of a session is found with what the lookup
+    /// needs, by its own session only.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_sessions_agent_process_is_read() {
+        use std::os::unix::process::CommandExt;
+        // A program macOS doesn't hide: this test's own, which waits in the
+        // test below.
+        let before = SystemTime::now();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg0("claude")
+            .args(["--exact", "thread::process::tests::waits"])
+            .args(["--skip", "0199-a"])
+            .env("ATUR_TERM_SERVER_ID", "srv-process-test")
+            .env("ATUR_TERM_SESSION_ID", "42")
+            .env("CLAUDE_CONFIG_DIR", "/cfg/a")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let look = |session| {
+            find(
+                "srv-process-test",
+                SessionId::new(session).unwrap(),
+                AgentProvider::Claude,
+            )
+        };
+        let found = look(42);
+        let other = look(43);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let found = found.unwrap();
+        assert_eq!(found.var("CLAUDE_CONFIG_DIR"), Some("/cfg/a"));
+        assert!(found.args.iter().any(|arg| arg == "0199-a"));
+        // Clocks of the process table are coarser than the system's.
+        let slack = std::time::Duration::from_secs(2);
+        let started = found.started.unwrap();
+        assert!(started + slack > before && started < SystemTime::now() + slack);
+        assert_eq!(other, None);
+    }
+
+    /// The process [`a_sessions_agent_process_is_read`] looks for.
+    #[test]
+    fn waits() {
+        if std::env::var("ATUR_TERM_SERVER_ID").as_deref() == Ok("srv-process-test") {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+        }
     }
 
     /// The test process itself is no agent of any session.

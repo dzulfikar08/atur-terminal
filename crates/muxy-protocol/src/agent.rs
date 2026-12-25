@@ -324,6 +324,36 @@ pub enum AgentRequest {
         #[n(1)]
         saved: String,
     },
+    /// What a thread's agent does through Atur's own tools, as that thread:
+    /// the server holds it to the thread's access and limits.
+    #[n(23)]
+    AsThread {
+        #[n(0)]
+        thread: SessionId,
+        #[n(1)]
+        call: crate::ThreadCall,
+    },
+    /// Another app's scheduled tasks on the server's computer (T3 Code's),
+    /// read only. Answered with [`AgentReply::ScheduledTasks`], empty when
+    /// there is no such app.
+    #[n(24)]
+    ListScheduledTasks,
+    /// Lets prompts and reports from other threads in again after something
+    /// held them ([`ThreadInfo::held`]), and resumes the queue. The user's
+    /// next prompt does the same. Answered with [`AgentReply::Accepted`].
+    #[n(25)]
+    GoOn(#[n(0)] SessionId),
+    /// The user's side of a thread's pull requests: how they stand, linking,
+    /// watching and merging. The agent's goes through
+    /// [`crate::ThreadCall::PullRequest`]. A server before it answers
+    /// "unsupported".
+    #[n(26)]
+    PullRequests {
+        #[n(0)]
+        session: SessionId,
+        #[n(1)]
+        call: crate::PullRequestCall,
+    },
 }
 
 /// The most paths a [`RewoundEvent`] names as not restored.
@@ -388,6 +418,52 @@ pub fn validate_commands(commands: &[AgentCommand]) -> Result<(), ErrorCode> {
                 || command.description.len() > MAX_COMMAND_TEXT
                 || command.hint.len() > MAX_COMMAND_TEXT
         })
+    {
+        return Err(ErrorCode::BadRequest);
+    }
+    Ok(())
+}
+
+/// The most background tasks a [`BackgroundEvent`] names.
+pub const MAX_BACKGROUND_TASKS: usize = 32;
+
+/// Something a thread's agent runs in the background: a command, a subagent
+/// or a watch that goes on after the turn that started it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Encode, Decode)]
+pub struct BackgroundTask {
+    /// The agent's own ID for it.
+    #[n(0)]
+    pub id: String,
+    #[n(1)]
+    pub kind: ToolKind,
+    /// What it does, in a few words.
+    #[n(2)]
+    pub title: String,
+}
+
+/// What a thread's agent runs in the background now
+/// ([`ThreadEvent::Background`]). The agent works on by itself when one ends,
+/// so a thread with any is not finished, whatever its state says.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, Encode, Decode)]
+pub struct BackgroundEvent {
+    /// How many run, also those `tasks` has no room for.
+    #[n(0)]
+    pub count: u32,
+    /// The oldest first, at most [`MAX_BACKGROUND_TASKS`].
+    #[n(1)]
+    pub tasks: Vec<BackgroundTask>,
+}
+
+/// At most [`MAX_BACKGROUND_TASKS`] tasks and no more than `count`, with IDs
+/// of at most [`MAX_AGENT_NAME`] and titles of at most [`MAX_COMMAND_TEXT`]
+/// bytes.
+pub fn validate_background(background: &BackgroundEvent) -> Result<(), ErrorCode> {
+    if background.tasks.len() > MAX_BACKGROUND_TASKS
+        || u32::try_from(background.tasks.len()).is_ok_and(|named| named > background.count)
+        || background
+            .tasks
+            .iter()
+            .any(|task| short(&task.id).is_err() || task.title.len() > MAX_COMMAND_TEXT)
     {
         return Err(ErrorCode::BadRequest);
     }
@@ -496,6 +572,24 @@ pub struct ThreadListing {
     /// `Done` after a turn nobody has looked at, `Idle` otherwise.
     #[n(5)]
     pub state: AgentState,
+    /// How many tasks its agent runs in the background; 0 from a server
+    /// before it.
+    #[n(6)]
+    #[cbor(default)]
+    #[serde(default)]
+    pub background: u32,
+    /// The thread that delegated to it; `None` for a thread of the user's
+    /// and from a server before it.
+    #[n(7)]
+    #[cbor(default)]
+    #[serde(default)]
+    pub parent: Option<SessionId>,
+    /// Its latest linked pull request, as last read; `None` without one and
+    /// from a server before it.
+    #[n(8)]
+    #[cbor(default)]
+    #[serde(default)]
+    pub pull_request: Option<crate::PullRequestBadge>,
 }
 
 /// What [`AgentRequest::ImportAll`] did.
@@ -639,7 +733,7 @@ pub fn is_invisible_format(c: char) -> bool {
 /// A thread title a user typed: one line, not blank, at most
 /// [`MAX_THREAD_TITLE`] bytes, no control, bidirectional or zero-width
 /// characters.
-fn thread_title(title: &str) -> Result<(), ErrorCode> {
+pub(crate) fn thread_title(title: &str) -> Result<(), ErrorCode> {
     if title.trim().is_empty()
         || title.len() > MAX_THREAD_TITLE
         || title
@@ -825,6 +919,18 @@ pub enum AgentReply {
     /// Paths relative to the thread's folder ([`AgentRequest::FindFiles`]).
     #[n(9)]
     Files(#[n(0)] Vec<String>),
+    /// How threads stand ([`crate::ThreadCall::Status`]).
+    #[n(10)]
+    Statuses(#[n(0)] Vec<crate::ThreadStatus>),
+    #[n(11)]
+    ScheduledTasks(#[n(0)] Vec<crate::ScheduledTask>),
+    /// A thread's pull requests ([`crate::PullRequestCall`]).
+    #[n(12)]
+    PullRequests(#[n(0)] Box<crate::ThreadPullRequests>),
+    /// What was done, or what was read, as text for an agent, at most
+    /// [`crate::MAX_PULL_REQUEST_REPLY`] bytes.
+    #[n(13)]
+    Text(#[n(0)] String),
 }
 
 /// An agent a client may offer for a new thread.
@@ -972,6 +1078,24 @@ pub struct ThreadInfo {
     #[cbor(default)]
     #[serde(default)]
     pub pending_questions: Vec<QuestionRequest>,
+    /// What its agent runs in the background. Later changes arrive as
+    /// [`ThreadEvent::Background`].
+    #[n(13)]
+    #[cbor(default)]
+    #[serde(default)]
+    pub background: BackgroundEvent,
+    /// The thread that delegated to it and those it delegated to; `None`
+    /// without any and from a server before it.
+    #[n(14)]
+    #[cbor(default)]
+    #[serde(default)]
+    pub family: Option<crate::ThreadFamily>,
+    /// What other threads sent waits for the user. Later changes arrive as
+    /// [`ThreadEvent::Held`].
+    #[n(15)]
+    #[cbor(default)]
+    #[serde(default)]
+    pub held: Option<crate::Held>,
 }
 
 /// What a project's session list says about a thread.
@@ -1302,6 +1426,11 @@ pub struct PromptEvent {
     #[cbor(default)]
     #[serde(default)]
     pub steer: bool,
+    /// Which thread it comes from; `None` when the user sent it.
+    #[n(3)]
+    #[cbor(default)]
+    #[serde(default)]
+    pub from: Option<crate::PromptFrom>,
 }
 
 /// The agent's session exists; its ID continues the conversation.
@@ -1507,6 +1636,15 @@ pub enum ThreadEvent {
     Checkpoint(CheckpointEvent),
     /// The conversation went back to before a prompt.
     Rewound(RewoundEvent),
+    /// What the agent runs in the background changed.
+    Background(BackgroundEvent),
+    /// The thread's agent started another thread that reports back to it.
+    Delegated(crate::ThreadRef),
+    /// What other threads sent waits for the user, or no longer does.
+    Held(crate::HeldEvent),
+    /// The pull requests linked to the thread, or whether they are watched,
+    /// changed.
+    PullRequests(crate::PullRequestsEvent),
     /// An event from a newer build, kept by its number.
     Unrecognized(u32),
 }
@@ -1549,6 +1687,10 @@ impl<C> Encode<C> for ThreadEvent {
             Self::UsageLimit(value) => open::encode_value(28, value, encoder, ctx),
             Self::Checkpoint(value) => open::encode_value(29, value, encoder, ctx),
             Self::Rewound(value) => open::encode_value(30, value, encoder, ctx),
+            Self::Background(value) => open::encode_value(31, value, encoder, ctx),
+            Self::Delegated(value) => open::encode_value(32, value, encoder, ctx),
+            Self::Held(value) => open::encode_value(33, value, encoder, ctx),
+            Self::PullRequests(value) => open::encode_value(34, value, encoder, ctx),
             Self::Unrecognized(index) => open::encode_unit(*index, encoder),
         }
     }
@@ -1593,6 +1735,10 @@ impl<'b, C> Decode<'b, C> for ThreadEvent {
             28 => Self::UsageLimit(decoder.decode_with(ctx)?),
             29 => Self::Checkpoint(decoder.decode_with(ctx)?),
             30 => Self::Rewound(decoder.decode_with(ctx)?),
+            31 => Self::Background(decoder.decode_with(ctx)?),
+            32 => Self::Delegated(decoder.decode_with(ctx)?),
+            33 => Self::Held(decoder.decode_with(ctx)?),
+            34 => Self::PullRequests(decoder.decode_with(ctx)?),
             other => Self::Unrecognized(open::unrecognized(decoder, Variant::Value(other))?),
         })
     }
@@ -1672,7 +1818,7 @@ pub fn is_agent_argument(text: &str) -> bool {
 /// A model name or agent session ID becomes a command-line argument of the
 /// agent: it must not read as an option (`--dangerously-...`) or hold
 /// anything a name doesn't need.
-fn argument(text: &str) -> Result<(), ErrorCode> {
+pub(crate) fn argument(text: &str) -> Result<(), ErrorCode> {
     short(text)?;
     let allowed = |c: char| c.is_ascii_alphanumeric() || "._:/@+[]-".contains(c);
     if text.starts_with('-') || !text.chars().all(allowed) {
@@ -1702,7 +1848,7 @@ pub fn validate_queue(queue: &QueueEvent) -> Result<(), ErrorCode> {
 
 /// A prompt's text: not over [`MAX_PROMPT`], and not blank unless images
 /// come with it.
-fn prompt(text: &str, images: &[PromptImage]) -> Result<(), ErrorCode> {
+pub(crate) fn prompt(text: &str, images: &[PromptImage]) -> Result<(), ErrorCode> {
     if (text.trim().is_empty() && images.is_empty()) || text.len() > MAX_PROMPT {
         return Err(ErrorCode::BadRequest);
     }
@@ -1796,12 +1942,16 @@ impl AgentRequest {
                 short(question)?;
                 answers.as_deref().map_or(Ok(()), validate_answers)
             }
+            Self::AsThread { call, .. } => call.validate(),
+            Self::PullRequests { call, .. } => call.validate(),
             Self::ListAgents
             | Self::FindFiles { .. }
             | Self::ListImports
             | Self::ImportAll
+            | Self::ListScheduledTasks
             | Self::ListThreads
             | Self::Interrupt(_)
+            | Self::GoOn(_)
             | Self::Open { .. }
             | Self::History { .. }
             | Self::OpenInTerminal(_)
@@ -1860,6 +2010,7 @@ fn event_texts(event: &ThreadEvent) -> Vec<&str> {
         }
         ThreadEvent::QuestionResolved(resolved) => vec![&resolved.id],
         ThreadEvent::Title(text) | ThreadEvent::Warning(text) => vec![&text.text],
+        ThreadEvent::Delegated(child) => vec![&child.title],
         ThreadEvent::TurnFinished(TurnFinishedEvent {
             outcome: TurnOutcome::Failed(failed),
         }) => vec![&failed.reason],
@@ -1876,8 +2027,10 @@ fn event_texts(event: &ThreadEvent) -> Vec<&str> {
             .chain(not_restored)
             .map(String::as_str)
             .collect(),
-        // Commands are checked as a whole by `validate_commands`.
+        // Commands and background tasks are checked as a whole by
+        // `validate_commands` and `validate_background`.
         ThreadEvent::TurnStarted(_)
+        | ThreadEvent::Background(_)
         | ThreadEvent::Commands(_)
         | ThreadEvent::Usage(_)
         | ThreadEvent::Compacted(_)
@@ -1885,6 +2038,8 @@ fn event_texts(event: &ThreadEvent) -> Vec<&str> {
         | ThreadEvent::TurnFinished(_)
         | ThreadEvent::Exited(_)
         | ThreadEvent::HandedOff(_)
+        | ThreadEvent::Held(_)
+        | ThreadEvent::PullRequests(_)
         | ThreadEvent::Linked(_)
         | ThreadEvent::Checkpoint(_)
         | ThreadEvent::Unrecognized(_) => Vec::new(),
@@ -1921,9 +2076,17 @@ pub fn validate_records(records: &[ThreadRecord]) -> Result<(), ErrorCode> {
             ThreadEvent::Configured(settings) => settings.validate()?,
             // Clients ask for it by this hash.
             ThreadEvent::Image(image) => blob_hash(&image.hash)?,
-            ThreadEvent::Prompt(prompt) => prompt_images(&prompt.images)?,
+            ThreadEvent::Prompt(prompt) => {
+                prompt_images(&prompt.images)?;
+                if let Some(from) = &prompt.from {
+                    from.validate()?;
+                }
+            }
+            ThreadEvent::Delegated(child) => child.validate()?,
+            ThreadEvent::PullRequests(event) => crate::pull_requests::validate_event(event)?,
             ThreadEvent::Queue(queue) => validate_queue(queue)?,
             ThreadEvent::Commands(commands) => validate_commands(&commands.commands)?,
+            ThreadEvent::Background(background) => validate_background(background)?,
             // Both name a record before themselves.
             ThreadEvent::Checkpoint(checkpoint)
                 if checkpoint.prompt == 0 || checkpoint.prompt >= record.seq =>
@@ -1984,6 +2147,10 @@ fn validate_opened(opened: &ThreadOpened) -> Result<(), ErrorCode> {
         .try_for_each(QuestionRequest::validate)?;
     validate_queue(&info.queue)?;
     validate_commands(&info.commands)?;
+    validate_background(&info.background)?;
+    if let Some(family) = &info.family {
+        family.validate()?;
+    }
     if info
         .queue
         .prompts
@@ -2074,7 +2241,14 @@ impl AgentReply {
             {
                 Err(ErrorCode::BadRequest)
             }
-            Self::Agents(_)
+            Self::Statuses(statuses) => crate::agent_tools::validate_statuses(statuses),
+            Self::ScheduledTasks(tasks) => crate::scheduled_tasks::validate_scheduled_tasks(tasks),
+            Self::PullRequests(reply) => crate::pull_requests::validate_thread_pull_requests(reply),
+            Self::Text(text) if text.len() > crate::MAX_PULL_REQUEST_REPLY => {
+                Err(ErrorCode::BadRequest)
+            }
+            Self::Text(_)
+            | Self::Agents(_)
             | Self::Files(_)
             | Self::Accepted
             | Self::Blob(_)

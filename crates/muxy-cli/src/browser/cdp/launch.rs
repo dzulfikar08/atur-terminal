@@ -65,8 +65,7 @@ impl Config {
             path,
             user_data_dir: var("ATUR_TERM_BROWSER_USER_DATA_DIR").map(PathBuf::from),
             extra_args: var("ATUR_TERM_BROWSER_ARGS")
-                .map(|args| args.split_whitespace().map(str::to_owned).collect())
-                .unwrap_or_default(),
+                .map_or_default(|args| args.split_whitespace().map(str::to_owned).collect()),
             endpoint,
             restart,
         })
@@ -242,8 +241,7 @@ fn processes() -> Vec<Process> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .map(|output| parse_processes(&String::from_utf8_lossy(&output.stdout)))
-        .unwrap_or_default()
+        .map_or_default(|output| parse_processes(&String::from_utf8_lossy(&output.stdout)))
 }
 
 /// The executable part of a command line: what comes before the first flag.
@@ -288,8 +286,7 @@ pub(super) fn main_process<'a>(
         let command = &process.command;
         let program = Path::new(executable(command))
             .file_name()
-            .map(|name| name.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().to_lowercase());
         if !names.contains(&program.as_str()) || command.contains(" --type=") {
             return false;
         }
@@ -458,8 +455,7 @@ fn quit(command: &str, pid: u32) -> Result<(), String> {
     let asked = if cfg!(target_os = "macos") {
         let app = Path::new(executable(command))
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
         Command::new("osascript")
             .args(["-e", &format!("tell application \"{app}\" to quit")])
             .status()

@@ -25,6 +25,78 @@ pub struct Theme {
     pub diff_add: Hsla,
     pub diff_remove: Hsla,
     pub diff_hunk: Hsla,
+    pub syntax: Syntax,
+}
+
+/// The colours of code, links included: the scheme's ANSI colours, moved
+/// toward the foreground until they read on a code block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Syntax {
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub number: Hsla,
+    pub type_name: Hsla,
+    pub comment: Hsla,
+    pub link: Hsla,
+}
+
+impl Syntax {
+    fn from_scheme(theme: &ColorScheme, bg: Rgba, fg: Rgba) -> Self {
+        let color = |index: usize, fallback: u32| {
+            let color = theme.palette_color(index).unwrap_or(rgb(fallback));
+            Hsla::from(readable(color, bg, fg))
+        };
+        Self {
+            keyword: color(5, 0xc5_86_c0),
+            string: color(2, 0x6f_bf_8a),
+            number: color(3, 0xd4_b0_62),
+            type_name: color(6, 0x5f_b3_b3),
+            // Opaque: a highlight's colour is blended over the text's, so a
+            // translucent one would leave comments as bright as code.
+            comment: Rgba {
+                r: fg.r * 0.55 + bg.r * 0.45,
+                g: fg.g * 0.55 + bg.g * 0.45,
+                b: fg.b * 0.55 + bg.b * 0.45,
+                a: 1.0,
+            }
+            .into(),
+            link: color(4, 0x61_9e_ef),
+        }
+    }
+}
+
+/// `color` mixed with `fg` as far as it takes to stand out from `bg`.
+fn readable(color: Rgba, bg: Rgba, fg: Rgba) -> Rgba {
+    let contrast = |a: Rgba| {
+        let (a, b) = (relative_luminance(a), relative_luminance(bg));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    };
+    let mut mixed = color;
+    for step in 1..=10_u8 {
+        if contrast(mixed) >= 4.0 {
+            break;
+        }
+        let part = f32::from(step) / 10.0;
+        let mix = |from: f32, to: f32| from + (to - from) * part;
+        mixed = Rgba {
+            r: mix(color.r, fg.r),
+            g: mix(color.g, fg.g),
+            b: mix(color.b, fg.b),
+            a: 1.0,
+        };
+    }
+    mixed
+}
+
+fn relative_luminance(color: Rgba) -> f32 {
+    let linear = |channel: f32| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
 }
 
 const FALLBACK_BACKGROUND: u32 = 0x0c_0c_0c;
@@ -60,6 +132,7 @@ impl Theme {
             diff_add: diff_add.into(),
             diff_remove: danger.into(),
             diff_hunk: diff_hunk.into(),
+            syntax: Syntax::from_scheme(theme, bg, fg),
         }
     }
 
@@ -178,6 +251,27 @@ mod tests {
             }
             let foreground = scheme.foreground.ok_or("foreground")?;
             assert!(ratio(foreground, background) >= 7.0, "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn code_colors_read_in_the_light_and_the_dark_theme() -> Result<(), Box<dyn Error>> {
+        for name in NAMES {
+            let theme = Theme::from_scheme(&bundled(name)?);
+            let bg = relative_luminance(theme.bg.into());
+            let syntax = theme.syntax;
+            for color in [
+                syntax.keyword,
+                syntax.string,
+                syntax.number,
+                syntax.type_name,
+                syntax.link,
+            ] {
+                let color = relative_luminance(color.into());
+                let ratio = (color.max(bg) + 0.05) / (color.min(bg) + 0.05);
+                assert!(ratio >= 3.9, "{name}: {ratio}");
+            }
         }
         Ok(())
     }

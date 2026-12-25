@@ -1,7 +1,6 @@
 use gpui::{
-    App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, SharedString, Style, TextAlign, TextRun, TextStyle, Window,
-    WrappedLine, px, size,
+    App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, SharedString, Style, TextAlign, TextRun, TextStyle, Window, WrappedLine, px, size,
 };
 use std::{cell::RefCell, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
@@ -92,13 +91,6 @@ fn tail(
         style,
         window,
     )
-}
-
-impl IntoElement for Transcript {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Transcript {

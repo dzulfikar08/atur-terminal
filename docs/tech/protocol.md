@@ -218,6 +218,16 @@ sequenceDiagram
   channels update. From then on titles the agent reports are dropped, not
   recorded; setting the title it has records nothing. A server without it
   answers `SetTitle` as an unknown request.
+- Scheduled tasks (agent request 24, reply 11): `ListScheduledTasks` asks for
+  another app's scheduled tasks on the server's computer (T3 Code's), read
+  only, and answers `ScheduledTasks`, at most 100, each with its schedule,
+  agent, model, access, how it uses threads, and the thread and project here
+  that match (only a project of exactly the task's folder, and whether it is
+  Home), its worktree's base and whether it starts from origin, and whether
+  the project runs a setup script in new worktrees. `next_run` is
+  worked out by the server from the schedule. Prompts are cut at 100,000
+  bytes, and no webhook token or secret is carried. A server without it
+  answers it as an unknown request.
 - Questions (agent request 18, events 24 and 25): `QuestionRequested` holds an
   `id`, the tool call and one to 16 questions, each with a header, a text,
   up to 64 options (label and description), a multi-select flag and whether
@@ -285,6 +295,90 @@ sequenceDiagram
   Older builds show a subagent's calls at the top level (they skip `parent`)
   and the call itself as an unknown kind. "Worked for" and "You stopped after"
   are computed by the app from record times; the protocol has nothing for them.
+- Background work (event 31): `Background { count, tasks }` says what the
+  agent runs in the background now, after the turn that started it: how many,
+  and up to 32 (`MAX_BACKGROUND_TASKS`) of them as `{id, kind, title}` (`kind`
+  is a `ToolKind`, a title at most 1024 bytes). Each event holds the whole
+  list; a `Rewound` or `Exited` record means none runs. The agent goes on by
+  itself when one ends: a turn then starts with no `Prompt` before it.
+  `ThreadInfo.background` (field 13, the same struct, none when absent) holds
+  it when a thread opens, and `ThreadListing.background` (field 6, 0 when
+  absent) the count. The state stays `Done` or `Idle` meanwhile, so apps that
+  know the fields should not show such a thread as finished. Older builds skip
+  the event as `Unrecognized` and ignore the fields.
+- Threads that work with other threads (agent requests 23 and 25, reply 10,
+  events 32 and 33):
+  `AsThread {thread, call}` is what a thread's agent does through
+  [Atur's own tools](./agent-threads.md#aturs-tools-for-agents), and the
+  server limits it to what that thread may do. The call is one of:
+  - `Start` (0): a thread with the caller's agent, access and plan mode, in
+    `project` (the caller's when absent) or in a new worktree of it
+    (`worktree`, always a `WorktreeAction::Create`; the base `HEAD` is the
+    commit of the caller's folder when both are the same repository). `child`
+    makes it report back. Answered with `Started`.
+  - `Send {to, text, steer}` (1): a prompt for another thread. Refused with
+    `BadRequest` when that thread's access is above the caller's.
+  - `Stop {child, cancel}` (2), refused while the child works on something
+    the user or another thread asked it: stops the turn of a child, which then owes no
+    report for that task; `cancel` also stops its agent and what it runs in
+    the background.
+  - `Status {threads, take}` (3), of 1 to 32 threads (`MAX_STATUS_THREADS`):
+    answered with `Statuses`, a `ThreadStatus {thread, state, background,
+    settled, reports, above}` each, in order. A report is `{outcome, detail,
+    reply}`, the texts at most 8 KB (`MAX_REPORT_TEXT`); outcomes are open:
+    finished, failed, interrupted, waiting for a person, never started, gone
+    (no such thread). Without `take`, `reports` stays empty, for a caller
+    that asks again and again. With it, reports of the caller's children are
+    taken by its running turn, so they aren't sent to it as a prompt unless
+    that turn is interrupted or fails. `above` marks a thread the caller
+    works for, which it must not wait for.
+
+  `PromptEvent.from` (field 3, `None` for the user's own prompts) says that
+  another thread sent a prompt: `{origin, threads: [{session, title,
+  report}]}` with the origins task, message and report. A report's number
+  names it among its thread's reports. `Delegated {session, title}` records
+  in the parent that a child started. `Held {held: {reason, waiting}}` says
+  that something from other threads waits for the user and why (the user
+  stopped the thread, other threads started too many turns in a row, the
+  server before this one may have died; open), and `{held: None}` that nothing does any more;
+  `ThreadInfo.held` (field 15) has it when a thread opens. The user's next
+  prompt or `GoOn(session)` (request 25, answered with `Accepted`) lets it
+  in. `ThreadInfo.family` (field 14) holds
+  the parent and the children when a thread opens and `ThreadListing.parent`
+  (field 7) a listed thread's parent. All of these are left out when empty,
+  so older peers read and write the same arrays as before; older builds show
+  another thread's prompt as the user's and skip `Delegated` and `Held`.
+- Pull requests of a thread (agent request 26, `ThreadCall` 4, replies 12
+  and 13, event 34, `ThreadListing` field 8, prompt origin 3; see
+  [Pull requests](./agent-threads.md#pull-requests)): a pull request is
+  `PullRequestRef [repository, number]`, the repository always
+  `host/owner/name` of the pull request's own repository. `PullRequests
+  {session, call}` is the app's side, `AsThread {thread, PullRequest(call)}`
+  the agent's; the call (`PullRequestCall`) is one of `Status {refresh}` (0),
+  `Link {pr, watch}` (1), `Unlink(pr)` (2), `Watch {pr, on}` (3), each
+  answered with `PullRequests` (reply 12, `ThreadPullRequests
+  {pull_requests: [{linked: {pr, source, watch}, status}], problem, detail,
+  again}`), and `Merge {pr, method, expected_head, operation, delete_branch,
+  expected_base, despite_checks}` (4; fields 5 and 6 default to none and
+  false, so an older app's merge checks no base and an agent's from an older
+  `atur-term` waits for the checks), `Create {title, body, base, draft, watch}` (5), `List {repository,
+  filter, limit}` (6), `Read {pr, diff}` (7), `Logs {pr, bytes}` (8),
+  `Rerun(pr)` (9), `Update {pr, update}` (10) and `Comment {pr, body}` (11),
+  answered with `Text` (reply 13, at most 128 KB, for an agent or a notice).
+  A status (`PullRequestStatus`) holds the title, state (open, draft, merged,
+  closed; open), branches, head commit, the head's repository, checks `[name,
+  state, url]` (pending, passed, failed, skipped; open; at most 256), review
+  decision (open), unresolved review threads, `mergeable`, the merge methods
+  the repository allows and when it was read; `problem` is open (`gh` missing,
+  signed out, offline, rate limited, failed). `expected_head` is a whole SHA
+  (40 or 64 hex digits). `PullRequests` (event 34, `{linked}`) records the
+  whole list of links whenever it changes, and `ThreadListing.pull_request`
+  (field 8, `{number, state, checks}`) the latest one as last read. A watch's
+  news arrives as a `Prompt` whose `from.origin` is `PullRequest` (3) and
+  whose source is the thread itself. All of it is new, so older apps skip the
+  event, ignore the field and show the prompt as another thread's; a server
+  before it answers the request "unsupported", and the app then shows no pull
+  requests.
 - Events and turn outcomes are open: a build keeps an event it doesn't know as
   `Unrecognized` and skips it, so a newer server can add kinds of events.
   Every event's value is a struct, so events can also gain fields.

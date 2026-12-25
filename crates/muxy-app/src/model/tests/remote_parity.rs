@@ -170,7 +170,7 @@ fn uploads(cx: &mut TestAppContext) -> Result {
         [("notes.txt".to_owned(), b"dropped notes".to_vec())]
     );
     cx.update(|_, cx| {
-        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, PNG.to_vec());
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::PNG, PNG.to_vec());
         cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
     });
     terminal.update(cx, TerminalPane::paste_clipboard);

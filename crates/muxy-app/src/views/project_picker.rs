@@ -578,7 +578,7 @@ impl AppModel {
                 cx,
             )
         });
-        picker.focus_handle(cx).focus(window);
+        picker.focus_handle(cx).focus(window, cx);
         self.show_project_picker(ServerId::local(), picker, cx);
     }
 
@@ -1084,7 +1084,6 @@ async fn folder_prompt(
         })
     });
     response
-        .map_err(|error| error.to_string())?
         .await
         .map_err(|error| error.to_string())?
         .map(|paths| paths.and_then(|paths| paths.into_iter().next()))

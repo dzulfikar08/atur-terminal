@@ -129,7 +129,9 @@ impl Capture for Source {
             let (reason, serving) = {
                 let mut guard = self.running();
                 let running = guard.as_mut()?;
-                (launch::ended_reason(running.folder()), running.is_running())
+                // In this order: the reason is there by the time it reads as ended.
+                let serving = running.is_running();
+                (launch::ended_reason(running.folder()), serving)
             };
             if reason.is_some() || !serving || Instant::now() >= deadline {
                 return reason;

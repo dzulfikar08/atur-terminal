@@ -141,7 +141,7 @@ impl ThreadView {
         });
         self.error = None;
         self.input.update(cx, |input, cx| input.set_text(text, cx));
-        self.input_focus(cx).focus(window);
+        self.input_focus(cx).focus(window, cx);
         cx.notify();
     }
 

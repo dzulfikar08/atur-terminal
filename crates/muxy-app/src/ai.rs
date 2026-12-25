@@ -170,9 +170,8 @@ impl Cancellation {
 
 impl Provider {
     fn search_path() -> Vec<PathBuf> {
-        let mut directories: Vec<PathBuf> = std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).collect())
-            .unwrap_or_default();
+        let mut directories: Vec<PathBuf> =
+            std::env::var_os("PATH").map_or_default(|path| std::env::split_paths(&path).collect());
         if let Some(home) = std::env::var_os("HOME") {
             let home = PathBuf::from(home);
             for relative in [

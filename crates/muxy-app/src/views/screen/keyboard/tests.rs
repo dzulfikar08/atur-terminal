@@ -18,7 +18,7 @@ fn keys(control: bool, alt: bool, shift: bool, platform: bool) -> Modifiers {
 }
 
 fn stroke(source: &str) -> Keystroke {
-    Keystroke::parse(source).expect("keystroke")
+    muxy_ui::shortcuts::parse_keystroke(source).expect("keystroke")
 }
 
 #[test]

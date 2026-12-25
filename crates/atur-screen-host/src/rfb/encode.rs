@@ -100,7 +100,7 @@ pub fn raw_update(format: PixelFormat, pixels: Pixels<'_>, rect: Rect) -> Option
         if format == PixelFormat::NATIVE {
             out.extend_from_slice(row);
         } else {
-            for pixel in row.chunks_exact(4) {
+            for pixel in row.as_chunks::<4>().0 {
                 out.extend_from_slice(&format.pack(pixel[0], pixel[1], pixel[2]));
             }
         }
@@ -197,9 +197,12 @@ fn tile(out: &mut Vec<u8>, pixels: Pixels<'_>, x: usize, y: usize, columns: usiz
         .map(|pixel| [pixel[0], pixel[1], pixel[2]]);
     let solid = first.filter(|colour| {
         (y..y + rows).all(|row| {
-            pixels
-                .row(row, x, columns)
-                .is_some_and(|line| line.chunks_exact(4).all(|pixel| pixel[..3] == colour[..]))
+            pixels.row(row, x, columns).is_some_and(|line| {
+                line.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[..3] == colour[..])
+            })
         })
     });
     if let Some(colour) = solid {
@@ -210,7 +213,7 @@ fn tile(out: &mut Vec<u8>, pixels: Pixels<'_>, x: usize, y: usize, columns: usiz
     out.push(0);
     for row in y..y + rows {
         if let Some(line) = pixels.row(row, x, columns) {
-            for pixel in line.chunks_exact(4) {
+            for pixel in line.as_chunks::<4>().0 {
                 out.extend_from_slice(&pixel[..3]);
             }
         }

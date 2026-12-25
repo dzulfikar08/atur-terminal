@@ -11,6 +11,10 @@ pub enum ThreadEvent {
     Ready { session_id: String },
     /// The agent started working on a prompt.
     TurnStarted,
+    /// The turn that starts next answers no prompt given with
+    /// [`crate::Adapter::submit`]: Claude Code took up the result of a
+    /// background task, or a steer that came too late for its turn.
+    Unprompted,
     /// Part of the agent's reply.
     TextDelta { item: String, delta: String },
     /// The agent's whole reply of one item, when the agent reports it.
@@ -77,11 +81,26 @@ pub enum ThreadEvent {
     /// The agent finished the prompt. Every `TurnStarted` gets exactly one,
     /// and a prompt that could not start gets both.
     TurnFinished(TurnOutcome),
+    /// What the agent runs in the background changed: everything that runs
+    /// now, oldest first. The tasks outlive the turn that started them, and
+    /// the agent starts a turn of its own when one ends. None is known to
+    /// run after `Exited`, which this does not repeat.
+    Background(Vec<BackgroundTask>),
     /// The commands and skills the agent offers, such as Claude Code's
     /// `/review`; reported when the agent starts.
     Commands(Vec<crate::AgentCommand>),
     /// The agent's process ended. Nothing follows.
     Exited { code: Option<i32> },
+}
+
+/// A command, a subagent or a watch the agent runs in the background.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackgroundTask {
+    /// The agent's own ID for it.
+    pub id: String,
+    pub kind: ToolKind,
+    /// What it does, in a few words.
+    pub title: String,
 }
 
 /// An image in a thread, as the agent reported it.

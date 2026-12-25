@@ -76,6 +76,7 @@ actions!(
         NewAgentThread,
         ImportThreads,
         ImportAllThreads,
+        ImportScheduledTasks,
         BrowserFocusAddress,
         BrowserReload,
         BrowserBack,
@@ -101,11 +102,14 @@ pub(crate) struct SelectProject {
 }
 
 pub(crate) fn bind_keys(keymap: &Keymap, cx: &mut App) {
-    cx.bind_keys(workspace_bindings(keymap));
+    cx.bind_keys(workspace_bindings(keymap, cx));
 }
 
-fn workspace_bindings(keymap: &impl muxy_core::shortcuts::ShortcutSettings) -> Vec<KeyBinding> {
-    let mut registry = muxy_ui::shortcuts::Registry::new(keymap);
+fn workspace_bindings(
+    keymap: &impl muxy_core::shortcuts::ShortcutSettings,
+    cx: &App,
+) -> Vec<KeyBinding> {
+    let mut registry = muxy_ui::shortcuts::Registry::new(keymap, cx);
     registry.register(ShortcutId::OpenSettings, &OpenSettings);
     registry.register(ShortcutId::NewHomeTab, &NewHomeTab);
     registry.register(ShortcutId::NewTabInProject, &NewTabInProject);
@@ -170,6 +174,7 @@ fn workspace_bindings(keymap: &impl muxy_core::shortcuts::ShortcutSettings) -> V
     registry.register(ShortcutId::NewAgentThread, &NewAgentThread);
     registry.register(ShortcutId::ImportThreads, &ImportThreads);
     registry.register(ShortcutId::ImportAllThreads, &ImportAllThreads);
+    registry.register(ShortcutId::ImportScheduledTasks, &ImportScheduledTasks);
     registry.register(ShortcutId::BrowserFocusAddress, &BrowserFocusAddress);
     registry.register(ShortcutId::BrowserReload, &BrowserReload);
     registry.register(ShortcutId::BrowserBack, &BrowserBack);
@@ -276,7 +281,7 @@ impl AppModel {
         cx.notify();
     }
 
-    pub(crate) fn focus_active(&self, window: &mut Window, cx: &App) {
+    pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut App) {
         if self.focus_active_thread(window, cx) {
             self.blur_webviews(cx);
             return;
@@ -284,9 +289,10 @@ impl AppModel {
         if let Some(view) = self.active_pane().and_then(|id| self.browser_view(id)) {
             let view = view.read(cx);
             if !view.focus.contains_focused(window, cx) {
+                let (focus, native) = (view.focus.clone(), view.native.clone());
                 self.blur_webviews(cx);
-                view.focus.focus(window);
-                view.native.focus();
+                focus.focus(window, cx);
+                native.focus();
             }
             return;
         }
@@ -295,14 +301,14 @@ impl AppModel {
             .active_pane()
             .and_then(|id| self.webviews.panes.get(&id))
         {
-            surface.view.read(cx).focus.focus(window);
+            surface.view.read(cx).focus.clone().focus(window, cx);
             surface.view.read(cx).native.focus();
             return;
         }
         if let Some(pane) = self.active_pane().and_then(|id| self.grids.get(&id)) {
             pane.focus(window, cx);
         } else {
-            self.focus.focus(window);
+            self.focus.focus(window, cx);
         }
     }
 }
@@ -360,6 +366,9 @@ fn action_handlers(cx: &mut Context<AppModel>) -> gpui::Div {
         }))
         .on_action(cx.listener(|model, _: &ImportAllThreads, _, cx| {
             model.import_everything(cx);
+        }))
+        .on_action(cx.listener(|model, _: &ImportScheduledTasks, _, cx| {
+            model.show_t3_tasks(cx);
         }))
         .on_action(cx.listener(|model, _: &BrowserFocusAddress, window, cx| {
             model.browser_action(BrowserAction::FocusAddress, window, cx);
@@ -891,6 +900,12 @@ pub(crate) fn register_browser_commands(
         tr_key!("Import Everything from T3 Code"),
         ImportAllThreads,
     ));
+    registry.register(super::command_palette::action(
+        model,
+        ShortcutId::ImportScheduledTasks,
+        tr_key!("Import Scheduled Tasks from T3 Code"),
+        ImportScheduledTasks,
+    ));
 }
 
 impl AppModel {
@@ -961,7 +976,7 @@ impl AppModel {
                     && !self.agents_panel.focus.contains_focused(window, cx)))
         {
             match self.focus_return.take().and_then(|focus| focus.upgrade()) {
-                Some(focus) => focus.focus(window),
+                Some(focus) => focus.focus(window, cx),
                 None => self.focus_active(window, cx),
             }
             self.focus_requested = false;
@@ -1236,8 +1251,9 @@ fn empty(model: &AppModel, cx: &mut Context<AppModel>) -> gpui::AnyElement {
                 .px(m.spacing6())
                 .py(m.spacing3())
                 .rounded(m.radius_md())
-                .bg(gpui::rgb(0x0a_7c_ff))
-                .text_color(gpui::white())
+                // The theme's own primary colours, like the other filled buttons.
+                .bg(theme.accent)
+                .text_color(theme.accent_foreground)
                 .text_size(m.font_body())
                 .cursor_pointer()
                 .hover(|style| style.opacity(0.85))

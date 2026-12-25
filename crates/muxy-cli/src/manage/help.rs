@@ -120,6 +120,11 @@ Installs the atur-term-cli skill, which teaches AI coding agents to use this com
 into each agent folder that exists: ~/.claude/skills, ~/.codex/skills and
 ~/.agents/skills. --dir adds another skills folder; repeat it for more.
 An installed copy, including one left by an older release, is replaced.";
+pub(crate) const MCP: &str = "Usage: atur-term mcp
+Serves Atur's tools (list, read, start, delegate to and wait for threads) to
+the agent of an agent thread, over the Model Context Protocol on standard
+input and output. The server starts it for its threads; it does not run by
+hand.";
 pub(crate) const SHOT: &str = "Usage: atur-term shot [session] [--output FILE|-] [--saved] [--json]
 Saves a PNG of the terminal's current screen, so an agent that can read images
 sees colors, layout and TUI state that read-screen text loses. The session ID
@@ -232,6 +237,7 @@ pub(crate) fn topic(group: &str) -> Option<&'static str> {
         "screen" => SCREEN,
         "install-skills" => INSTALL_SKILLS,
         "browser" => BROWSER,
+        "mcp" => MCP,
         _ => return None,
     })
 }

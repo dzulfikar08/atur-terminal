@@ -207,7 +207,7 @@ mod tests {
             .iter()
             .filter_map(|file| score(file, &query).map(|score| (score, *file)))
             .collect();
-        ranked.sort_by(|a, b| b.0.cmp(&a.0));
+        ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
         assert_eq!(ranked[0].1, "crates/muxy-app/src/views/thread.rs");
         assert!(score("README.md", &query).is_none());
         assert!(score("crates/muxy-app/src/views/thread.rs", &chars("vthr")).is_some());

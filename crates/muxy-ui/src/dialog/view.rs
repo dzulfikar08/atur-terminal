@@ -92,8 +92,7 @@ impl Dialog {
             prompt: self
                 .input
                 .as_ref()
-                .map(|input| input.read(cx).text().to_owned())
-                .unwrap_or_default(),
+                .map_or_default(|input| input.read(cx).text().to_owned()),
             picked: self.request.choices.picker.as_ref().and_then(|picker| {
                 (picker.selected < picker.items.len()).then_some(picker.selected)
             }),
@@ -134,7 +133,7 @@ impl Render for Dialog {
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.dismissed && !self.focus.contains_focused(window, cx) {
-            window.focus(&self.focus_handle(cx));
+            window.focus(&self.focus_handle(cx), cx);
         }
         let theme = &self.request.theme;
         let metrics = &self.request.metrics;

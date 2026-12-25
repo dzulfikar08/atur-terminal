@@ -24,6 +24,7 @@ fn prompt(text: &str) -> ThreadEvent {
         text: text.to_owned(),
         images: Vec::new(),
         steer: false,
+        from: None,
     })
 }
 

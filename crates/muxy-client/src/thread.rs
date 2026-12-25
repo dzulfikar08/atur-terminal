@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use muxy_protocol::{
     AgentDecision, AgentOption, AgentReply, AgentRequest, CONTROL, ChannelId, ErrorCode, Feature,
-    Message, QuestionAnswer, ReplyBody, RequestBody, SessionId, SessionInfo, StartThread,
-    ThreadOpened, ThreadPage, ThreadRecord,
+    Message, QuestionAnswer, ReplyBody, RequestBody, SessionId, SessionInfo, StartFromThread,
+    StartThread, ThreadCall, ThreadOpened, ThreadPage, ThreadRecord, ThreadStatus,
 };
 
 use crate::routes::{Routes, StreamEvent};
@@ -20,6 +20,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(60);
 const IMPORT_ALL_TIMEOUT: Duration = Duration::from_secs(600);
 /// The first listing reads every thread's `meta.json`.
 const LIST_THREADS_TIMEOUT: Duration = Duration::from_secs(30);
+/// Making a worktree checks out every file of the repository.
+const START_IN_WORKTREE_TIMEOUT: Duration = Duration::from_secs(310);
 /// Restoring a folder's files takes as long as the folder is big.
 const REWIND_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -65,7 +67,7 @@ impl Client {
         self.supports(Feature::AGENT_THREADS)
     }
 
-    fn agent(
+    pub(crate) fn agent(
         &self,
         request: AgentRequest,
         timeout: Option<Duration>,
@@ -213,6 +215,12 @@ impl Client {
         self.accepted(AgentRequest::Interrupt(session), None)
     }
 
+    /// Lets what other threads sent into the thread again after something
+    /// held it ([`muxy_protocol::Held`]).
+    pub fn go_on_thread(&self, session: SessionId) -> Result<(), ClientError> {
+        self.accepted(AgentRequest::GoOn(session), Some(START_TIMEOUT))
+    }
+
     /// Answers a question the thread waits for: one answer per question in
     /// order, or `None` to decline.
     pub fn answer_question(
@@ -260,6 +268,14 @@ impl Client {
     pub fn list_imports(&self) -> Result<Vec<muxy_protocol::ImportableThread>, ClientError> {
         match self.agent(AgentRequest::ListImports, None)? {
             AgentReply::Imports(imports) => Ok(imports),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The scheduled tasks of T3 Code on the server's computer, read only.
+    pub fn scheduled_tasks(&self) -> Result<Vec<muxy_protocol::ScheduledTask>, ClientError> {
+        match self.agent(AgentRequest::ListScheduledTasks, None)? {
+            AgentReply::ScheduledTasks(tasks) => Ok(tasks),
             other => Err(unexpected(other)),
         }
     }
@@ -443,7 +459,79 @@ impl Client {
     }
 }
 
-fn unexpected(reply: AgentReply) -> ClientError {
+/// What a thread's agent does through Atur's tools, as `thread`.
+impl Client {
+    fn as_thread(
+        &self,
+        thread: SessionId,
+        call: ThreadCall,
+        timeout: Duration,
+    ) -> Result<AgentReply, ClientError> {
+        self.agent(AgentRequest::AsThread { thread, call }, Some(timeout))
+    }
+
+    /// Starts a thread with `thread`'s agent and access.
+    pub fn start_from_thread(
+        &self,
+        thread: SessionId,
+        start: StartFromThread,
+    ) -> Result<SessionInfo, ClientError> {
+        let timeout = if start.worktree.is_some() {
+            START_IN_WORKTREE_TIMEOUT
+        } else {
+            START_TIMEOUT
+        };
+        match self.as_thread(thread, ThreadCall::Start(Box::new(start)), timeout)? {
+            AgentReply::Started(info) => Ok(info),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Prompts the thread `to`, whose access must not be above `thread`'s.
+    pub fn send_from_thread(
+        &self,
+        thread: SessionId,
+        to: SessionId,
+        text: String,
+        steer: bool,
+    ) -> Result<(), ClientError> {
+        match self.as_thread(thread, ThreadCall::Send { to, text, steer }, START_TIMEOUT)? {
+            AgentReply::Accepted => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Stops the turn of a thread `thread` delegated to; `cancel` also ends
+    /// its background work.
+    pub fn stop_child_thread(
+        &self,
+        thread: SessionId,
+        child: SessionId,
+        cancel: bool,
+    ) -> Result<(), ClientError> {
+        match self.as_thread(thread, ThreadCall::Stop { child, cancel }, START_TIMEOUT)? {
+            AgentReply::Accepted => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// How `threads` stand, in the same order; `take` takes the reports of
+    /// `thread`'s children among them.
+    pub fn thread_statuses(
+        &self,
+        thread: SessionId,
+        threads: Vec<SessionId>,
+        take: bool,
+    ) -> Result<Vec<ThreadStatus>, ClientError> {
+        let asked = threads.len();
+        match self.as_thread(thread, ThreadCall::Status { threads, take }, START_TIMEOUT)? {
+            AgentReply::Statuses(statuses) if statuses.len() == asked => Ok(statuses),
+            other => Err(unexpected(other)),
+        }
+    }
+}
+
+pub(crate) fn unexpected(reply: AgentReply) -> ClientError {
     ClientError::UnexpectedReply(Box::new(ReplyBody::Agent(reply)))
 }
 

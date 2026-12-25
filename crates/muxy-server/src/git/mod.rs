@@ -8,6 +8,7 @@ mod metadata;
 mod mutate;
 mod operations;
 mod processes;
+pub(crate) mod pulls;
 mod read;
 mod snapshot;
 #[cfg(test)]
@@ -69,6 +70,7 @@ fn server_path(path: &Path) -> ServerPath {
 pub(crate) struct Git {
     locks: Mutex<HashMap<PathBuf, Weak<RwLock<()>>>>,
     github: github::Github,
+    merges: pulls::Merges,
     hook_config: Option<PathBuf>,
     pub(crate) operations: operations::Operations,
 }
@@ -96,6 +98,12 @@ impl Git {
         locks.insert(common, Arc::downgrade(&lock));
         lock
     }
+}
+
+/// The commit a checkout is at.
+pub(crate) fn head(directory: &Path) -> Result<String> {
+    let commit = run(directory, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    Ok(String::from_utf8_lossy(&commit).trim().to_owned())
 }
 
 pub(crate) fn is_read(action: &GitAction) -> bool {

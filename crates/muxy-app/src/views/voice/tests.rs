@@ -26,7 +26,7 @@ fn panel(
             Metrics::new(1.0),
             cx,
         );
-        view.focus.focus(window);
+        view.focus.focus(window, cx);
         view
     });
     let finished = Finished::default();

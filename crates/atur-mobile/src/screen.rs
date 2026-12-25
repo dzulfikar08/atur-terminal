@@ -508,7 +508,12 @@ fn rgba(frame: &Frame) -> Option<Vec<u8>> {
                 return None;
             }
             let mut out = vec![0_u8; expected];
-            for (to, from) in out.chunks_exact_mut(4).zip(bgra.chunks_exact(4)) {
+            for (to, from) in out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(bgra.as_chunks::<4>().0)
+            {
                 to[0] = from[2];
                 to[1] = from[1];
                 to[2] = from[0];

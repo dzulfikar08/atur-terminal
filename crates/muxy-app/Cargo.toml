@@ -22,7 +22,8 @@ async-channel = "2"
 reqwest = { package = "zed-reqwest", version = "=0.12.15-zed", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 serde_json.workspace = true
 tempfile = "3"
-gpui = { version = "=0.2.2", default-features = false, features = ["font-kit"] }
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["font-kit"] }
 muxy-app-core = { path = "../muxy-app-core" }
 muxy-client = { path = "../muxy-client" }
 muxy-protocol = { path = "../muxy-protocol" }
@@ -32,17 +33,18 @@ base64 = "0.22"
 sha2 = "0.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui = { version = "=0.2.2", default-features = false, features = ["x11", "wayland"] }
+gpui_platform = { workspace = true, features = ["x11", "wayland"] }
 
 [dev-dependencies]
 muxy-core = { path = "../muxy-core", features = ["test-support"] }
 muxy-ui = { path = "../muxy-ui", features = ["test-support"] }
 muxy-server = { path = "../muxy-server" }
 muxy-terminal = { path = "../muxy-terminal" }
-gpui = { version = "=0.2.2", default-features = false, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-xim-ctext = "0.3"
+xim-ctext = { git = "https://github.com/zed-industries/xim-rs.git", rev = "16f35a2c881b815a2b6cdfd6687988e84f8447d8" }
 
 [lints]
 workspace = true

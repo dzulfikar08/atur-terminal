@@ -17,7 +17,8 @@ use muxy_ui::l10n::tr_key;
 use muxy_ui::text_input::{InputEvent, InputStyle, SEARCH_CONTEXT, TextInput};
 use muxy_ui::tr;
 
-use super::transcript::{self, Block, Entry, Line, PromptPart};
+use super::markdown::{self, Document};
+use super::transcript::{self, Entry, PromptPart};
 use super::{FindPrevious, ThreadView};
 
 /// Matches kept; a query this common marks nothing useful past it.
@@ -49,29 +50,7 @@ pub(super) fn texts(entry: &Entry) -> Vec<String> {
                 PromptPart::Quote(text) | PromptPart::Text(text) => text,
             })
             .collect(),
-        Entry::Reply(text) => {
-            let mut texts = Vec::new();
-            for block in transcript::blocks(text) {
-                match block {
-                    Block::Prose(prose) => {
-                        for line in transcript::lines(prose) {
-                            match line {
-                                Line::Heading(_, text)
-                                | Line::Bullet(_, text)
-                                | Line::Numbered(_, _, text)
-                                | Line::Quote(text)
-                                | Line::Text(text) => texts.push(transcript::inline(text).0),
-                                Line::Rule | Line::Blank => {}
-                            }
-                        }
-                    }
-                    Block::Code(code) => {
-                        texts.push(super::first_lines(code, super::MAX_LINES).0.to_owned());
-                    }
-                }
-            }
-            texts
-        }
+        Entry::Reply(text) => markdown::texts(&Document::parse(text)),
         _ => Vec::new(),
     }
 }
@@ -316,7 +295,7 @@ impl ThreadView {
         }
         if let Some(bar) = &self.thread_find {
             bar.input.update(cx, TextInput::select_all_text);
-            bar.input.focus_handle(cx).focus(window);
+            bar.input.focus_handle(cx).focus(window, cx);
             return;
         }
         let input = cx.new(|cx| {
@@ -330,7 +309,7 @@ impl ThreadView {
                 InputEvent::Submitted => view.step_find(false, cx),
                 InputEvent::Cancelled => view.close_find(window, cx),
             });
-        input.focus_handle(cx).focus(window);
+        input.focus_handle(cx).focus(window, cx);
         self.thread_find = Some(FindBar {
             input,
             finder: Finder::default(),
@@ -343,7 +322,7 @@ impl ThreadView {
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.thread_find = None;
         self.find_seen.set(None);
-        self.input_focus(cx).focus(window);
+        self.input_focus(cx).focus(window, cx);
         cx.notify();
     }
 

@@ -2,6 +2,8 @@
 //! one. The rules mirror the cloud's (`services/automations.ts`), which stays
 //! the judge: these checks only save a round trip.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use muxy_ui::tr;
@@ -45,6 +47,170 @@ impl Trigger {
     }
 }
 
+// The wire of interval schedules and "new worktree each run"
+// (`services/automations.ts`). Everything that names their fields is here.
+
+pub(crate) const MIN_INTERVAL_MS: u64 = 5 * MINUTE_MS;
+pub(crate) const MAX_INTERVAL_MS: u64 = 30 * DAY_MS;
+const MINUTE_MS: u64 = 60_000;
+const HOUR_MS: u64 = 60 * MINUTE_MS;
+const DAY_MS: u64 = 24 * HOUR_MS;
+const BASE_REF_LIMIT: usize = 200;
+/// The first bridge that can start a thread in a new worktree.
+const WORKTREE_BRIDGE: (u64, u64) = (0, 5);
+
+/// The unit an interval is typed in.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Unit {
+    Minutes,
+    #[default]
+    Hours,
+    Days,
+}
+
+impl Unit {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Minutes => "minutes",
+            Self::Hours => "hours",
+            Self::Days => "days",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Self {
+        match text {
+            "minutes" => Self::Minutes,
+            "days" => Self::Days,
+            _ => Self::Hours,
+        }
+    }
+
+    fn millis(self) -> u64 {
+        match self {
+            Self::Minutes => MINUTE_MS,
+            Self::Hours => HOUR_MS,
+            Self::Days => DAY_MS,
+        }
+    }
+
+    /// The largest unit `millis` is a whole number of, and that number.
+    pub(crate) fn of(millis: u64) -> (u64, Self) {
+        let unit = [Self::Days, Self::Hours]
+            .into_iter()
+            .find(|unit| millis.is_multiple_of(unit.millis()))
+            .unwrap_or(Self::Minutes);
+        (millis / unit.millis(), unit)
+    }
+}
+
+/// `every 12 hours`, in words.
+pub(crate) fn every(millis: u64) -> String {
+    let (count, unit) = Unit::of(millis);
+    let count_text = count.to_string();
+    match (unit, count) {
+        (Unit::Minutes, 1) => tr!("every minute").to_string(),
+        (Unit::Minutes, _) => tr!("every %@ minutes", &count_text).to_string(),
+        (Unit::Hours, 1) => tr!("every hour").to_string(),
+        (Unit::Hours, _) => tr!("every %@ hours", &count_text).to_string(),
+        (Unit::Days, 1) => tr!("every 24 hours").to_string(),
+        (Unit::Days, _) => tr!("every %@ days", &count_text).to_string(),
+    }
+}
+
+/// Why the cloud wouldn't take an interval of `millis`; it is never rounded.
+pub(crate) fn interval_problem(millis: u64) -> Option<String> {
+    if !millis.is_multiple_of(MINUTE_MS) {
+        Some(tr!("Atur's intervals are whole minutes").to_string())
+    } else if millis < MIN_INTERVAL_MS {
+        Some(tr!("Atur's shortest interval is 5 minutes").to_string())
+    } else if millis > MAX_INTERVAL_MS {
+        Some(tr!("Atur's longest interval is 30 days").to_string())
+    } else {
+        None
+    }
+}
+
+/// Whether the cloud and the bridge take `base` as a worktree's base.
+pub(crate) fn valid_base_ref(base: &str) -> bool {
+    let bytes = base.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.len() <= BASE_REF_LIMIT
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._/-".contains(byte))
+        && !base.contains("..")
+        && !base.contains("//")
+        && !base.ends_with('/')
+        && !base.ends_with('.')
+        // Case matters, as in the cloud's check.
+        && base.strip_suffix(".lock").is_none()
+}
+
+/// The `worktree` object of a request; an empty base is the default branch.
+pub(crate) fn worktree_json(base: &str, from_origin: bool) -> Value {
+    let base = base.trim();
+    json!({
+        "base_ref": (!base.is_empty()).then_some(base),
+        "from_origin": from_origin,
+    })
+}
+
+/// Whether the cloud kept what `body` asked for: its worktree and, for an
+/// interval, the schedule. Says what it dropped.
+pub(crate) fn not_kept(automation: &Value, body: &Value) -> Option<String> {
+    let asked = &body["worktree"];
+    if asked.is_object()
+        && ["base_ref", "from_origin"]
+            .iter()
+            .any(|key| automation["worktree"][*key] != asked[*key])
+    {
+        return Some(tr!("the new worktree for each run").to_string());
+    }
+    let asked = &body["config"];
+    if asked["kind"] == "interval"
+        && ["kind", "every_ms"]
+            .iter()
+            .any(|key| automation["config"][*key] != asked[*key])
+    {
+        return Some(tr!("the interval schedule").to_string());
+    }
+    None
+}
+
+/// What the cloud says it has beyond one-time and daily schedules: the
+/// `features` of its list of automations. A cloud without the field has
+/// neither; an unread list says nothing.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Features {
+    pub(crate) interval: bool,
+    pub(crate) worktree: bool,
+}
+
+impl Features {
+    pub(crate) fn from_list(listed: &Value) -> Self {
+        let has = |name: &str| {
+            listed["features"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|feature| feature == name)
+        };
+        Self {
+            interval: has("interval"),
+            worktree: has("worktree"),
+        }
+    }
+
+    /// Whether the cloud takes everything `body` asks for.
+    pub(crate) fn take(self, body: &Value) -> bool {
+        (self.worktree || !body["worktree"].is_object())
+            && (self.interval || body["config"]["kind"] != "interval")
+    }
+}
+
+/// A run's detail the cloud marks as one whose thread may exist.
+pub(crate) const MAY_HAVE_STARTED: &str = "MAY HAVE STARTED";
+
 /// One run of an automation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Run {
@@ -85,7 +251,7 @@ fn text(value: &Value) -> Option<String> {
 }
 
 /// An automation of the user's.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Automation {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -99,6 +265,10 @@ pub(crate) struct Automation {
     pub(crate) model: Option<String>,
     pub(crate) access: String,
     pub(crate) prompt: String,
+    /// The terminal project new threads start in; `None` is Home.
+    pub(crate) project: Option<String>,
+    /// `null` without a new worktree each run.
+    pub(crate) worktree: Value,
     pub(crate) next_run_at: Option<i64>,
     pub(crate) last_run_at: Option<i64>,
     pub(crate) webhook_url: Option<String>,
@@ -120,6 +290,8 @@ impl Automation {
             model: text(&value["model"]),
             access: value["access"].as_str().unwrap_or("ask").to_owned(),
             prompt: value["prompt"].as_str().unwrap_or_default().to_owned(),
+            project: text(&value["project"]),
+            worktree: value["worktree"].clone(),
             next_run_at: value["next_run_at"].as_i64(),
             last_run_at: value["last_run_at"].as_i64(),
             webhook_url: text(&value["webhook_url"]),
@@ -131,8 +303,7 @@ impl Automation {
     pub(crate) fn list_from_json(reply: &Value) -> Vec<Self> {
         reply["automations"]
             .as_array()
-            .map(|list| list.iter().filter_map(Self::from_json).collect())
-            .unwrap_or_default()
+            .map_or_default(|list| list.iter().filter_map(Self::from_json).collect())
     }
 
     /// When it fires, in words.
@@ -153,14 +324,11 @@ impl Automation {
 }
 
 fn strings(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|item| item.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+    value.as_array().map_or_default(|list| {
+        list.iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect()
+    })
 }
 
 fn day_name(day: usize) -> String {
@@ -176,18 +344,18 @@ fn day_name(day: usize) -> String {
     .to_string()
 }
 
-fn schedule_summary(config: &Value) -> String {
-    if config["kind"] == "once" {
-        return tr!("Once").to_string();
+pub(super) fn schedule_summary(config: &Value) -> String {
+    match config["kind"].as_str() {
+        Some("once") => return tr!("Once").to_string(),
+        Some("interval") => return every(config["every_ms"].as_u64().unwrap_or_default()),
+        Some("daily") => {}
+        _ => return tr!("A schedule this version doesn't know").to_string(),
     }
-    let days: Vec<usize> = config["days"]
-        .as_array()
-        .map(|days| {
-            days.iter()
-                .filter_map(|day| usize::try_from(day.as_u64()?).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let days: Vec<usize> = config["days"].as_array().map_or_default(|days| {
+        days.iter()
+            .filter_map(|day| usize::try_from(day.as_u64()?).ok())
+            .collect()
+    });
     let when = if days.len() == 7 {
         tr!("every day").to_string()
     } else if days == [1, 2, 3, 4, 5] {
@@ -207,36 +375,87 @@ fn schedule_summary(config: &Value) -> String {
     .to_string()
 }
 
+/// A terminal project of a machine, as `GET /api/threads` lists it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Project {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) home: bool,
+}
+
+impl Project {
+    /// Each listed machine's projects, by machine id.
+    pub(crate) fn by_machine(reply: &Value) -> HashMap<String, Vec<Self>> {
+        reply["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|machine| {
+                let projects = machine["projects"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|project| {
+                        Some(Self {
+                            id: project["id"].as_str()?.to_owned(),
+                            name: project["name"].as_str()?.to_owned(),
+                            home: project["home"] == true,
+                        })
+                    })
+                    .collect();
+                Some((machine["machine"].as_str()?.to_owned(), projects))
+            })
+            .collect()
+    }
+}
+
 /// A machine the user connected.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Machine {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) online: bool,
+    /// Its bridge is known to be unable to start threads in new worktrees.
+    pub(crate) no_worktrees: bool,
+}
+
+/// From the bridge's backend and version; `false` when they aren't known.
+fn bridge_lacks_worktrees(machine: &Value) -> bool {
+    if machine["backend"]
+        .as_str()
+        .is_some_and(|backend| backend != "atur-terminal")
+    {
+        return true;
+    }
+    machine["version"].as_str().is_some_and(|version| {
+        let mut parts = version.split('.').map(str::parse::<u64>);
+        matches!(
+            (parts.next(), parts.next()),
+            (Some(Ok(major)), Some(Ok(minor))) if (major, minor) < WORKTREE_BRIDGE
+        )
+    })
 }
 
 impl Machine {
     pub(crate) fn list_from_json(reply: &Value) -> Vec<Self> {
-        reply["machines"]
-            .as_array()
-            .map(|list| {
-                list.iter()
-                    .filter_map(|machine| {
-                        Some(Self {
-                            id: machine["id"].as_str()?.to_owned(),
-                            name: machine["name"].as_str()?.to_owned(),
-                            online: machine["online"].as_bool().unwrap_or(false),
-                        })
+        reply["machines"].as_array().map_or_default(|list| {
+            list.iter()
+                .filter_map(|machine| {
+                    Some(Self {
+                        id: machine["id"].as_str()?.to_owned(),
+                        name: machine["name"].as_str()?.to_owned(),
+                        online: machine["online"].as_bool().unwrap_or(false),
+                        no_worktrees: bridge_lacks_worktrees(machine),
                     })
-                    .collect()
-            })
-            .unwrap_or_default()
+                })
+                .collect()
+        })
     }
 }
 
 /// What the form holds. Texts stay texts until [`Draft::create_body`] or
 /// [`Draft::update_body`] checks them.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "the form's own switches")]
 pub(crate) struct Draft {
     /// Set when editing.
     pub(crate) id: Option<String>,
@@ -247,9 +466,61 @@ pub(crate) struct Draft {
     pub(crate) access: String,
     /// Sunday first, as the cloud numbers them.
     pub(crate) days: [bool; 7],
-    /// A one-time schedule can only be changed on the web.
+    /// A schedule this form doesn't edit: one-time, or unknown to it.
     pub(crate) once: bool,
     pub(crate) config: Value,
+    /// A schedule that repeats every so often, not at a time of day.
+    pub(crate) interval: bool,
+    pub(crate) unit: Unit,
+    /// The terminal project of new threads; `None` is Home.
+    pub(crate) project: Option<String>,
+    /// The chosen project is Home or none: no worktree there.
+    pub(crate) at_home: bool,
+    pub(crate) worktree: bool,
+    pub(crate) from_origin: bool,
+    /// The automation as loaded, so only what the user changed is sent.
+    pub(crate) was: Option<Box<Automation>>,
+}
+
+/// A field of the form a check can name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Field {
+    Name,
+    Machine,
+    Model,
+    Prompt,
+    Thread,
+    Project,
+    BaseRef,
+    Time,
+    Timezone,
+    Events,
+    Every,
+    Days,
+    Access,
+}
+
+/// Why the form can't be sent, and the field it is about, if one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Invalid {
+    pub(crate) field: Option<Field>,
+    pub(crate) text: String,
+}
+
+impl Invalid {
+    fn at(field: Field, text: impl Into<String>) -> Self {
+        Self {
+            field: Some(field),
+            text: text.into(),
+        }
+    }
+
+    fn plain(text: impl Into<String>) -> Self {
+        Self {
+            field: None,
+            text: text.into(),
+        }
+    }
 }
 
 /// The texts of the form's fields.
@@ -262,6 +533,8 @@ pub(crate) struct Fields {
     pub(crate) time: String,
     pub(crate) timezone: String,
     pub(crate) events: String,
+    pub(crate) every: String,
+    pub(crate) base_ref: String,
 }
 
 impl Draft {
@@ -277,7 +550,37 @@ impl Draft {
             days: [false, true, true, true, true, true, false],
             once: false,
             config: Value::Null,
+            interval: false,
+            unit: Unit::default(),
+            project: None,
+            at_home: true,
+            worktree: false,
+            from_origin: false,
+            was: None,
         }
+    }
+
+    /// Whether the cloud takes a new worktree for these runs: new threads in
+    /// a project that isn't Home.
+    pub(crate) fn worktree_allowed(&self) -> bool {
+        !self.continues && !self.at_home && self.project.is_some()
+    }
+
+    /// The `worktree` these settings ask for, keeping what this version
+    /// doesn't know of it.
+    fn worktree_value(&self, fields: &Fields) -> Value {
+        if !self.worktree || self.continues {
+            return Value::Null;
+        }
+        let mut value = self
+            .was
+            .as_ref()
+            .and_then(|was| was.worktree.as_object().cloned())
+            .unwrap_or_default();
+        if let Value::Object(known) = worktree_json(&fields.base_ref, self.from_origin) {
+            value.extend(known);
+        }
+        Value::Object(value)
     }
 
     /// The form for `automation`, and its texts.
@@ -289,11 +592,21 @@ impl Draft {
         draft.agent.clone_from(&automation.agent);
         draft.access.clone_from(&automation.access);
         draft.config = automation.config.clone();
+        draft.project.clone_from(&automation.project);
+        draft.at_home = automation.project.is_none();
+        draft.worktree = automation.worktree.is_object();
+        draft.from_origin = automation.worktree["from_origin"] == true;
+        draft.was = Some(Box::new(automation.clone()));
         let mut fields = Fields {
+            every: "1".to_owned(),
             name: automation.name.clone(),
             thread: automation.thread.clone().unwrap_or_default(),
             model: automation.model.clone().unwrap_or_default(),
             prompt: automation.prompt.clone(),
+            base_ref: automation.worktree["base_ref"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
             ..Fields::default()
         };
         match automation.trigger {
@@ -315,6 +628,13 @@ impl Draft {
                     .unwrap_or_default()
                     .clone_into(&mut fields.timezone);
             }
+            Trigger::Schedule if automation.config["kind"] == "interval" => {
+                draft.interval = true;
+                let every = automation.config["every_ms"].as_u64().unwrap_or_default();
+                let (count, unit) = Unit::of(every);
+                draft.unit = unit;
+                fields.every = count.to_string();
+            }
             Trigger::Schedule => draft.once = true,
             Trigger::Webhook => fields.events = strings(&automation.config["events"]).join(", "),
             Trigger::Issue => {}
@@ -322,36 +642,68 @@ impl Draft {
         (draft, fields)
     }
 
-    fn check_common(&self, fields: &Fields) -> Result<(), String> {
+    fn check_common(&self, fields: &Fields) -> Result<(), Invalid> {
         let name = fields.name.trim();
         if name.is_empty() || utf16_len(name) > NAME_LIMIT {
-            return Err(tr!("Give it a name of up to 120 characters").to_string());
+            return Err(Invalid::at(
+                Field::Name,
+                tr!("Give it a name of up to 120 characters").to_string(),
+            ));
         }
         if self.machine.is_empty() {
-            return Err(tr!("Choose a machine").to_string());
+            return Err(Invalid::at(
+                Field::Machine,
+                tr!("Choose a machine").to_string(),
+            ));
         }
         if utf16_len(&fields.prompt) > PROMPT_LIMIT {
-            return Err(tr!("The prompt is too long").to_string());
+            return Err(Invalid::at(
+                Field::Prompt,
+                tr!("The prompt is too long").to_string(),
+            ));
         }
         if utf16_len(fields.model.trim()) > MODEL_LIMIT {
-            return Err(tr!("The model name is too long").to_string());
+            return Err(Invalid::at(
+                Field::Model,
+                tr!("The model name is too long").to_string(),
+            ));
         }
         if self.trigger != Trigger::Schedule && self.access == "full" {
-            return Err(tr!(
-                "Webhook and issue automations can't have full access; use edits or ask"
-            )
-            .to_string());
+            return Err(Invalid::at(
+                Field::Access,
+                tr!("Webhook and issue automations can't have full access; use edits or ask"),
+            ));
         }
         if self.continues && self.trigger == Trigger::Issue {
-            return Err(tr!("Issue automations start a new thread").to_string());
+            return Err(Invalid::at(
+                Field::Thread,
+                tr!("Issue automations start a new thread").to_string(),
+            ));
         }
         if self.continues && !valid_thread(&fields.thread) {
-            return Err(
-                tr!("Enter the number of the thread to continue, or machine~number").to_string(),
-            );
+            return Err(Invalid::at(
+                Field::Thread,
+                tr!("Enter the number of the thread to continue, or machine~number"),
+            ));
+        }
+        if self.worktree && !self.continues && !self.worktree_allowed() {
+            return Err(Invalid::at(
+                Field::Project,
+                tr!("Choose a project for the new worktree, or turn it off").to_string(),
+            ));
+        }
+        let base = fields.base_ref.trim();
+        if self.worktree && self.worktree_allowed() && !base.is_empty() && !valid_base_ref(base) {
+            return Err(Invalid::at(
+                Field::BaseRef,
+                tr!("Enter the base as a branch, tag or commit, such as main").to_string(),
+            ));
         }
         if !self.continues && self.trigger != Trigger::Issue && fields.prompt.trim().is_empty() {
-            return Err(tr!("Write the prompt the agent starts with").to_string());
+            return Err(Invalid::at(
+                Field::Prompt,
+                tr!("Write the prompt the agent starts with").to_string(),
+            ));
         }
         Ok(())
     }
@@ -383,25 +735,54 @@ impl Draft {
     }
 
     /// The trigger's config from the form; `None` when it isn't edited here.
-    fn trigger_config(&self, fields: &Fields) -> Result<Option<Value>, String> {
+    fn trigger_config(&self, fields: &Fields) -> Result<Option<Value>, Invalid> {
         match self.trigger {
             Trigger::Schedule if self.once => Ok(None),
+            Trigger::Schedule if self.interval => {
+                let every = fields
+                    .every
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .and_then(|count| count.checked_mul(self.unit.millis()))
+                    .ok_or_else(|| {
+                        Invalid::at(Field::Every, tr!("Enter how often as a whole number"))
+                    })?;
+                if let Some(problem) = interval_problem(every) {
+                    return Err(Invalid::at(Field::Every, problem));
+                }
+                // Without an anchor the cloud keeps the one it has.
+                let mut config = self.same_kind("interval");
+                config.remove("anchor");
+                config.insert("kind".into(), json!("interval"));
+                config.insert("every_ms".into(), json!(every));
+                Ok(Some(Value::Object(config)))
+            }
             Trigger::Schedule => {
                 let time = fields.time.trim();
                 if !valid_time(time) {
-                    return Err(tr!("Enter the time as HH:MM, such as 07:30").to_string());
+                    return Err(Invalid::at(
+                        Field::Time,
+                        tr!("Enter the time as HH:MM, such as 07:30"),
+                    ));
                 }
                 let zone = fields.timezone.trim();
                 if zone.is_empty() || zone.len() > ZONE_LIMIT {
-                    return Err(tr!("Enter a time zone, such as Asia/Jakarta").to_string());
+                    return Err(Invalid::at(
+                        Field::Timezone,
+                        tr!("Enter a time zone, such as Asia/Jakarta"),
+                    ));
                 }
                 let days: Vec<usize> = (0..7).filter(|day| self.days[*day]).collect();
                 if days.is_empty() {
-                    return Err(tr!("Choose at least one day").to_string());
+                    return Err(Invalid::at(Field::Days, tr!("Choose at least one day")));
                 }
-                Ok(Some(
-                    json!({ "kind": "daily", "time": time, "days": days, "timezone": zone }),
-                ))
+                let mut config = self.same_kind("daily");
+                config.insert("kind".into(), json!("daily"));
+                config.insert("time".into(), json!(time));
+                config.insert("days".into(), json!(days));
+                config.insert("timezone".into(), json!(zone));
+                Ok(Some(Value::Object(config)))
             }
             Trigger::Webhook => {
                 let events: Vec<String> = fields
@@ -412,7 +793,10 @@ impl Draft {
                     .map(str::to_owned)
                     .collect();
                 if events.len() > EVENTS_LIMIT || events.iter().any(|e| e.len() > EVENT_LIMIT) {
-                    return Err(tr!("Up to 20 events of up to 64 characters each").to_string());
+                    return Err(Invalid::at(
+                        Field::Events,
+                        tr!("Up to 20 events of up to 64 characters each"),
+                    ));
                 }
                 // The filters and delivery key the form doesn't show stay.
                 let mut config = if self.config.is_object() {
@@ -427,27 +811,70 @@ impl Draft {
         }
     }
 
+    /// The loaded config's settings, when it is of `kind`.
+    fn same_kind(&self, kind: &str) -> serde_json::Map<String, Value> {
+        self.config
+            .as_object()
+            .filter(|config| config.get("kind").and_then(Value::as_str) == Some(kind))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// The body of a new automation. Only schedules and webhooks can be made
     /// here: an issue trigger names a workspace, project, state and label.
-    pub(crate) fn create_body(&self, fields: &Fields) -> Result<Value, String> {
+    pub(crate) fn create_body(&self, fields: &Fields) -> Result<Value, Invalid> {
         if self.trigger == Trigger::Issue {
-            return Err(tr!("Make issue automations on the web").to_string());
+            return Err(Invalid::plain(tr!("Make issue automations on the web")));
         }
         self.check_common(fields)?;
         let config = self.trigger_config(fields)?.unwrap_or(Value::Null);
         let mut body = self.common_body(fields);
         body.insert("trigger".into(), json!(self.trigger.key()));
         body.insert("config".into(), config);
+        if let Some(project) = self.project.as_ref().filter(|_| !self.continues) {
+            body.insert("project".into(), json!(project));
+        }
+        let worktree = self.worktree_value(fields);
+        if !worktree.is_null() {
+            body.insert("worktree".into(), worktree);
+        }
         Ok(Value::Object(body))
     }
 
-    /// The body of a change: the common fields, and the trigger's when it is
-    /// edited here.
-    pub(crate) fn update_body(&self, fields: &Fields) -> Result<Value, String> {
+    /// The body of a change: only what differs from the automation as it
+    /// was loaded, so a change made elsewhere meanwhile isn't undone.
+    pub(crate) fn update_body(&self, fields: &Fields) -> Result<Value, Invalid> {
         self.check_common(fields)?;
         let mut body = self.common_body(fields);
-        if let Some(config) = self.trigger_config(fields)? {
+        let (was, was_fields) = match &self.was {
+            Some(was) => Self::of(was),
+            None => (Self::new(String::new()), Fields::default()),
+        };
+        let original = was.common_body(&was_fields);
+        // A thread is named on a machine: it goes with a move.
+        let moved = was.machine != self.machine;
+        body.retain(|key, value| original.get(key) != Some(value) || (moved && key == "thread"));
+        // A schedule left alone isn't sent, so nothing of it can be lost.
+        let anchorless = |config: &Value| {
+            let mut config = config.clone();
+            if let Some(config) = config.as_object_mut() {
+                config.remove("anchor");
+            }
+            config
+        };
+        if let Some(config) = self.trigger_config(fields)?
+            && anchorless(&config) != anchorless(&self.config)
+        {
             body.insert("config".into(), config);
+        }
+        // The same for the project and the worktree.
+        if !self.continues && (moved || was.project != self.project) {
+            body.insert("project".into(), json!(self.project));
+        }
+        let wanted = self.worktree_value(fields);
+        let had = self.was.as_ref().map_or(&Value::Null, |was| &was.worktree);
+        if wanted != *had {
+            body.insert("worktree".into(), wanted);
         }
         Ok(Value::Object(body))
     }
@@ -592,8 +1019,8 @@ mod tests {
             json!({"events": ["push", "pull_request", "issues"],
                    "filters": [{"path": "a.b", "equals": "x"}], "dedupe_path": "id"})
         );
-        assert_eq!(body["access"], "edits");
-        assert_eq!(body["agent"], "codex");
+        // Nothing else was touched, so nothing else is sent.
+        assert_eq!(body.as_object().map(serde_json::Map::len), Some(1));
         // A new webhook starts with the events typed.
         let mut fresh = Draft::new("m1".into());
         fresh.trigger = Trigger::Webhook;
@@ -610,8 +1037,7 @@ mod tests {
         let issue = listed("issue", &json!({"label_id": "l", "state_id": "s"}));
         let (draft, fields) = Draft::of(&issue);
         let body = draft.update_body(&fields).unwrap();
-        assert!(body.get("config").is_none());
-        assert_eq!(body["destination"], "new");
+        assert_eq!(body, json!({}));
         let once = listed(
             "schedule",
             &json!({"kind": "once", "at": 1_900_000_000_000_i64}),
@@ -619,6 +1045,65 @@ mod tests {
         let (draft, fields) = Draft::of(&once);
         assert!(draft.once);
         assert!(draft.update_body(&fields).unwrap().get("config").is_none());
+    }
+
+    #[test]
+    fn an_edit_sends_only_what_changed_and_keeps_what_it_does_not_know() {
+        let mut existing = listed(
+            "schedule",
+            &json!({"kind": "interval", "every_ms": 7_200_000, "anchor": 1_000, "jitter": 5}),
+        );
+        existing.project = Some("p1".into());
+        existing.worktree = json!({"base_ref": "main", "from_origin": true, "keep": 3});
+        let (mut draft, mut fields) = Draft::of(&existing);
+        draft.at_home = false;
+        assert_eq!((fields.every.as_str(), draft.unit), ("2", Unit::Hours));
+        let body = draft.update_body(&fields).unwrap();
+        assert!(
+            ["config", "project", "worktree"]
+                .iter()
+                .all(|key| body.get(key).is_none())
+        );
+
+        fields.every = "3".into();
+        fields.base_ref = "develop".into();
+        let body = draft.update_body(&fields).unwrap();
+        // The anchor stays the cloud's; unknown settings stay.
+        assert_eq!(
+            body["config"],
+            json!({"kind": "interval", "every_ms": 10_800_000, "jitter": 5})
+        );
+        assert_eq!(
+            body["worktree"],
+            json!({"base_ref": "develop", "from_origin": true, "keep": 3})
+        );
+        // Another machine needs its project chosen: it is never dropped unseen.
+        draft.machine = "m2".into();
+        draft.project = None;
+        draft.at_home = true;
+        assert!(draft.update_body(&fields).is_err());
+        // Sent to an existing thread, it is cleared by name.
+        draft.continues = true;
+        fields.thread = "4".into();
+        assert_eq!(draft.update_body(&fields).unwrap()["worktree"], Value::Null);
+    }
+
+    #[test]
+    fn intervals_and_base_refs_follow_the_clouds_limits() {
+        assert_eq!(interval_problem(5 * 60_000), None);
+        assert!(interval_problem(4 * 60_000).is_some());
+        assert!(interval_problem(90_000).is_some());
+        assert!(interval_problem(31 * 86_400_000).is_some());
+        assert_eq!(every(43_200_000), "every 12 hours");
+        assert_eq!(every(5_400_000), "every 90 minutes");
+        for good in ["main", "origin/main", "v1.2", "0abc123"] {
+            assert!(valid_base_ref(good), "{good}");
+        }
+        for bad in [
+            "", "-x", "a..b", "a//b", "a/", "a.", "a.lock", "a b", "a@{1}", "a;rm",
+        ] {
+            assert!(!valid_base_ref(bad), "{bad}");
+        }
     }
 
     #[test]
@@ -633,8 +1118,13 @@ mod tests {
             (fields.time.as_str(), fields.timezone.as_str()),
             ("09:00", "UTC")
         );
+        assert!(draft.update_body(&fields).unwrap().get("config").is_none());
+        let changed = Fields {
+            time: "10:00".into(),
+            ..fields
+        };
         assert_eq!(
-            draft.update_body(&fields).unwrap()["config"]["days"],
+            draft.update_body(&changed).unwrap()["config"]["days"],
             json!([0, 6])
         );
     }
@@ -682,5 +1172,22 @@ mod tests {
         ]});
         assert_eq!(Automation::list_from_json(&reply).len(), 1);
         assert!(Automation::list_from_json(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_form_error_names_the_field_it_is_about() {
+        let mut texts = fields();
+        texts.name = " ".into();
+        let invalid = draft().create_body(&texts).unwrap_err();
+        assert_eq!(invalid.field, Some(Field::Name));
+        let mut texts = fields();
+        let mut worktree = draft();
+        worktree.project = Some("p".into());
+        worktree.at_home = false;
+        worktree.worktree = true;
+        texts.base_ref = "no spaces allowed".into();
+        let invalid = worktree.create_body(&texts).unwrap_err();
+        assert_eq!(invalid.field, Some(Field::BaseRef));
+        assert!(!invalid.text.is_empty());
     }
 }

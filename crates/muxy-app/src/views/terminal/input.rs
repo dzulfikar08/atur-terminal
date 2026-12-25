@@ -345,7 +345,7 @@ mod tests {
             ("alt-.", "≥", "\x1b."),
             ("alt-~", "˘", "\x1b~"),
         ] {
-            let mut key = Keystroke::parse(chord).unwrap();
+            let mut key = muxy_ui::shortcuts::parse_keystroke(chord).unwrap();
             key.key_char = Some(character.into());
             assert_eq!(
                 encode(&key, Modes::default(), true),
@@ -370,7 +370,7 @@ mod tests {
             for option_as_alt in [false, true] {
                 assert_eq!(
                     encode(
-                        &Keystroke::parse(chord).unwrap(),
+                        &muxy_ui::shortcuts::parse_keystroke(chord).unwrap(),
                         Modes::default(),
                         option_as_alt
                     ),

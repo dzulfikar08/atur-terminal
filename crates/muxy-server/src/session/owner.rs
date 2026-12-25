@@ -757,8 +757,7 @@ impl Owner {
         };
         screen
             .get(usize::from(cursor.row))
-            .map(|row| row.runs.iter().map(|run| run.text.as_str()).collect())
-            .unwrap_or_default()
+            .map_or_default(|row| row.runs.iter().map(|run| run.text.as_str()).collect())
     }
 
     /// Marks the row of a submitted message once the screen shows it.

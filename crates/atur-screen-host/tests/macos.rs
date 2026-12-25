@@ -320,7 +320,7 @@ fn the_screen_is_shared_or_the_missing_permission_is_reported() {
             );
         }
         State::Failed => {
-            assert!(!status.message.is_empty());
+            assert_ne!(status.message, "");
             eprintln!("capture skipped: {}", status.message);
         }
         State::Ready => {

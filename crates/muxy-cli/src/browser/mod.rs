@@ -55,8 +55,7 @@ fn browser_settings() -> BrowserSettings {
         .ok()
         .filter(|path| path.exists())
         .and_then(|path| Settings::load(&path).ok())
-        .map(|settings| settings.browser)
-        .unwrap_or_default()
+        .map_or_default(|settings| settings.browser)
 }
 
 /// Runs the command in an external browser over its debugging port.

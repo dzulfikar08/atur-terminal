@@ -265,25 +265,25 @@ impl AcpAdapter {
             return;
         }
         let content = self.tool_content.remove(&tool);
-        let changes: Vec<FileChange> = content
-            .as_ref()
-            .and_then(Value::as_array)
-            .map(|parts| {
-                parts
-                    .iter()
-                    .filter(|p| str_at(p, &["type"]) == Some("diff"))
-                    .map(|p| FileChange {
-                        path: owned(p, &["path"]),
-                        kind: if crate::diff::is_creation(p) {
-                            FileChangeKind::Add
-                        } else {
-                            FileChangeKind::Update
-                        },
-                        diff: crate::diff::replaced(&owned(p, &["path"]), p),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let changes: Vec<FileChange> =
+            content
+                .as_ref()
+                .and_then(Value::as_array)
+                .map_or_default(|parts| {
+                    parts
+                        .iter()
+                        .filter(|p| str_at(p, &["type"]) == Some("diff"))
+                        .map(|p| FileChange {
+                            path: owned(p, &["path"]),
+                            kind: if crate::diff::is_creation(p) {
+                                FileChangeKind::Add
+                            } else {
+                                FileChangeKind::Update
+                            },
+                            diff: crate::diff::replaced(&owned(p, &["path"]), p),
+                        })
+                        .collect()
+                });
         if ok && !changes.is_empty() {
             step.event(ThreadEvent::FilesChanged {
                 item: tool.clone(),
@@ -329,7 +329,7 @@ impl AcpAdapter {
         let params = message.get("params").unwrap_or(&Value::Null);
         let options: HashMap<String, String> = at(params, &["options"])
             .and_then(Value::as_array)
-            .map(|list| {
+            .map_or_default(|list| {
                 list.iter()
                     .filter_map(|o| {
                         Some((
@@ -338,8 +338,7 @@ impl AcpAdapter {
                         ))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let approval = ApprovalId(id_text(&id));
         step.event(ThreadEvent::ApprovalRequested(Approval {
             id: approval.clone(),

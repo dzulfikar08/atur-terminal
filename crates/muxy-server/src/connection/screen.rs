@@ -39,7 +39,7 @@ pub(super) fn open(
     }
     let channel = ChannelId(
         last_channel
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
                 last.checked_add(1)
             })
             .map_err(|_| ServerError::new(ErrorCode::BadRequest, "channel IDs exhausted"))?

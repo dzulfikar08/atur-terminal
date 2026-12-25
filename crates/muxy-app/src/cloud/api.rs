@@ -50,7 +50,13 @@ fn client(base: &str) -> Result<Client> {
 
 /// What the cloud said was wrong: its `error` or `message`, else the status.
 fn problem(status: StatusCode, body: &Value) -> String {
-    for key in ["error", "message"] {
+    // A refused field: `message` names it, `error` only says it was one.
+    let keys = if body["error"] == "Invalid request" {
+        ["message", "error"]
+    } else {
+        ["error", "message"]
+    };
+    for key in keys {
         if let Some(text) = body[key].as_str().filter(|text| !text.is_empty()) {
             return text.chars().take(300).collect();
         }
@@ -165,6 +171,19 @@ impl Api {
 
     pub(crate) fn machines(&self) -> Result<Value> {
         self.call(reqwest::Method::GET, "/api/me/machines", None)
+    }
+
+    /// Every connected machine's threads, agents and projects.
+    pub(crate) fn threads(&self) -> Result<Value> {
+        self.call(reqwest::Method::GET, "/api/threads", None)
+    }
+
+    pub(crate) fn automation(&self, id: &str) -> Result<Value> {
+        self.call(
+            reqwest::Method::GET,
+            &format!("/api/me/automations/{}", segment(id)),
+            None,
+        )
     }
 
     pub(crate) fn create(&self, body: &Value) -> Result<Value> {
