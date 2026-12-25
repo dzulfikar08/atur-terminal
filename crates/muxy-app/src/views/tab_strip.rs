@@ -46,7 +46,8 @@ pub(crate) fn tab_strip(
         .max(0.0);
     let count = u16::try_from(model.state.current_project().tabs.len()).unwrap_or(u16::MAX);
     let ideal_width = available / f32::from(count.max(1));
-    let width = ideal_width.clamp(44.0, 200.0);
+    // Whole pixels: fractions round up per tab and push the button into the actions.
+    let width = ideal_width.floor().clamp(44.0, 200.0);
     let tabs: Vec<_> = model.state.current_project().tabs.iter().collect();
     let mut cells = tab_cells(&tabs, width, true, model, cx);
     let new_button = new_tab_button(None, model, cx);
