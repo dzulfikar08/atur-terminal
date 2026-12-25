@@ -8,7 +8,7 @@ name: mobile
 # GitHub-hosted runners only.
 on:
   push:
-    branches: [atur-terminal, feat/mobile-rn]
+    branches: [main]
     paths:
       - "crates/atur-screen/**"
       - "crates/atur-mobile/**"
@@ -68,7 +68,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/atur-terminal' || github.ref == 'refs/heads/feat/mobile-rn' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Point the build at the pinned Zig through the baseline-CPU wrapper
         run: |
           echo "ATUR_TERM_ZIG=$(command -v zig)" >> "$GITHUB_ENV"
@@ -78,8 +78,8 @@ jobs:
       - run: cargo test --locked -p atur-mobile -p atur-screen -p muxy-protocol -p muxy-server -p muxy-client
       - name: Protocol fixtures stay append-only
         run: |
-          git fetch --no-tags origin atur-terminal
-          python3 scripts/protocol_fixtures.py append-only --base "$(git merge-base HEAD origin/atur-terminal)"
+          git fetch --no-tags origin main
+          python3 scripts/protocol_fixtures.py append-only --base "$(git merge-base HEAD origin/main)"
       - name: Measure attach and echo through the facade (loopback TLS)
         run: |
           cargo test --locked -p atur-mobile --test sdk bench_facade -- --ignored --nocapture 2>&1 | tee bench.txt
@@ -104,7 +104,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/atur-terminal' || github.ref == 'refs/heads/feat/mobile-rn' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Point the build at the pinned Zig through the baseline-CPU wrapper
         run: |
           echo "ATUR_TERM_ZIG=$(command -v zig)" >> "$GITHUB_ENV"
@@ -169,7 +169,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/atur-terminal' || github.ref == 'refs/heads/feat/mobile-rn' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Point the build at the pinned Zig through the baseline-CPU wrapper
         run: |
           echo "ATUR_TERM_ZIG=$(command -v zig)" >> "$GITHUB_ENV"
@@ -219,7 +219,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/atur-terminal' || github.ref == 'refs/heads/feat/mobile-rn' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo install cargo-ndk --locked --version 4.1.2
       - name: Build the Android libraries and the Kotlin bindings
         env:
@@ -245,7 +245,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/atur-terminal' || github.ref == 'refs/heads/feat/mobile-rn' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the XCFramework and the Swift bindings
         env:
           PLATFORMS: ios
