@@ -195,8 +195,8 @@ fn rasterize_svg(bytes: &[u8], point_size: f32, scale: f32, cx: &App) -> Option<
     let document = renderer.parse_svg(document.as_bytes()).ok()?;
     let pixels = gpui::DevicePixels(i32::try_from(side).ok()?);
     // An exact size: a scale factor would be doubled for smoothing.
-    let size = gpui::SvgSize::ExactSize(gpui::size(pixels, pixels));
-    let image = renderer.render_parsed(&document, size).ok()?;
+    let exact = gpui::SvgSize::ExactSize(gpui::size(pixels, pixels));
+    let image = renderer.render_parsed(&document, exact).ok()?;
     let alpha: Vec<u8> = image
         .as_bytes(0)?
         .as_chunks::<4>()
