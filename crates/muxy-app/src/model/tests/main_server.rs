@@ -204,3 +204,87 @@ fn imported_conversations_join_the_closest_project(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// An update replaces only the app: the main server is flushed, and this
+/// computer's server, which isn't running, is neither asked nor waited for.
+#[gpui::test]
+fn updates_install_without_this_computers_server(cx: &mut TestAppContext) {
+    let (boot, main, remotes) = main_boot();
+    let (view, cx) = cx.add_window_view(|window, cx| AppModel::new(boot, window, cx));
+    let main_work = remotes.borrow_mut().remove(&main).expect("main worker");
+    view.update(cx, |model, cx| {
+        model.updates.ready = Some(crate::updater::PreparedUpdate::fixture().expect("update"));
+        model.receive(
+            (
+                main,
+                1,
+                Update::ServerInfo(muxy_protocol::ServerInfo::current()),
+            ),
+            cx,
+        );
+        model.receive((main, 1, Update::Connected(vec![])), cx);
+        work(&main_work);
+        assert_eq!(
+            model
+                .update_details()
+                .expect("ready")
+                .action
+                .map(|action| action.0),
+            Some(UpdateAction::ReviewApp)
+        );
+        assert!(model.update_versions().1.ends_with("linuxbox"));
+        model.confirm_update(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Update and Restart App");
+    cx.run_until_parked();
+    view.update(cx, |model, cx| {
+        assert_eq!(model.quitting, Quitting::Update);
+        assert!(model.flushing.contains(&main));
+        assert!(!model.flushing.contains(&ServerId::local()));
+        model.receive((main, 1, Update::Flushed), cx);
+        assert_eq!(model.quitting, Quitting::Update, "checks the update next");
+    });
+    cx.run_until_parked();
+    // The fixture isn't a signed app, so the check refuses it.
+    view.read_with(cx, |model, _| {
+        assert_eq!(model.quitting, Quitting::Idle);
+        assert!(
+            model
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("Could not prepare the update"))
+        );
+        assert_eq!(
+            model.connection(ServerId::local()),
+            ConnectionState::Disconnected
+        );
+    });
+    assert!(
+        !work(&main_work)
+            .iter()
+            .any(|work| matches!(work, Work::PrepareUpdate { .. }))
+    );
+}
+
+/// An update that couldn't talk to the main server waits until that one is
+/// updated. One that hasn't answered doesn't hold it up, as it may already
+/// be too new for this app.
+#[gpui::test]
+fn updates_wait_for_a_main_server_they_could_not_talk_to(cx: &mut TestAppContext) {
+    let (boot, main, _remotes) = main_boot();
+    let (view, cx) = cx.add_window_view(|window, cx| AppModel::new(boot, window, cx));
+    view.update(cx, |model, cx| {
+        model.updates.ready = Some(crate::updater::PreparedUpdate::fixture().expect("update"));
+        assert!(model.update_details().expect("ready").action.is_some());
+        let mut old = muxy_protocol::ServerInfo::current();
+        old.build.protocol = vec![muxy_protocol::Version(u16::MAX)];
+        model.receive((main, 1, Update::ServerInfo(old)), cx);
+        let details = model.update_details().expect("waiting");
+        assert!(details.action.is_none());
+        assert!(details.description.contains("linuxbox"));
+        model.begin_update(cx);
+        assert_eq!(model.quitting, Quitting::Idle);
+        assert!(model.updates.ready.is_some());
+    });
+}

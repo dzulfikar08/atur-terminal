@@ -238,6 +238,39 @@ pub(crate) async fn prompt_update(
     Ok(choice)
 }
 
+/// Asks before an update that only replaces the app, whose terminals run on
+/// `server`, another computer.
+pub(crate) async fn prompt_app_update(
+    window: AnyWindowHandle,
+    version: &str,
+    server: &str,
+    cx: &mut AsyncApp,
+) -> Result<UpdateChoice, String> {
+    let message = tr!(
+        "Install Atur Terminal %@ and restart the app? Terminals and agent threads keep running on %@.",
+        version,
+        server
+    );
+    let answer = window
+        .update(cx, |_, window, cx| {
+            window.prompt(
+                gpui::PromptLevel::Info,
+                &tr!("Atur Terminal Update"),
+                Some(&message),
+                &[&*muxy_ui::l10n::translate(INSTALL), &*tr!("Not Now")],
+                cx,
+            )
+        })
+        .map_err(|error| error.to_string())?
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(if answer == 0 {
+        UpdateChoice::Install
+    } else {
+        UpdateChoice::Later
+    })
+}
+
 const INSTALL: &str = tr_key!("Update and Restart App");
 
 async fn prompt_install(

@@ -84,17 +84,9 @@ impl AppModel {
             );
         }
         if self.updates.checking() {
-            return Some(if self.updates.download == AppUpdatePhase::Downloading {
-                UpdateDetails::new(
-                    tr!("Downloading app update…"),
-                    tr!("Downloading and verifying the latest release. You can keep working."),
-                )
-            } else {
-                UpdateDetails::new(
-                    tr!("Checking for updates…"),
-                    tr!("Looking for the newest release on your update channel."),
-                )
-            });
+            return Some(checking_details(
+                self.updates.download == AppUpdatePhase::Downloading,
+            ));
         }
         if let Some(error) = &self.updates.app_error {
             return Some(
@@ -111,6 +103,9 @@ impl AppModel {
                 tr!("App update waiting"),
                 tr!("Another update is in progress. Atur Terminal will retry when it finishes."),
             ));
+        }
+        if let Some(details) = self.app_update_details() {
+            return Some(details);
         }
         if let Some(update) = &self.updates.ready {
             if self.connection(ServerId::local()) != ConnectionState::Ready {
@@ -148,6 +143,23 @@ impl AppModel {
         None
     }
 
+    /// A ready update while another computer's server is used.
+    fn app_update_details(&self) -> Option<UpdateDetails> {
+        let main = self.main_server()?;
+        self.updates.ready.as_ref()?;
+        Some(match self.main_server_too_old() {
+            Some(problem) => UpdateDetails::new(tr!("App update waiting"), problem),
+            None => UpdateDetails::new(
+                tr!("App update ready"),
+                tr!(
+                    "Restart the app to install the update. Terminals and agent threads keep running on %@.",
+                    self.server_label(main)
+                ),
+            )
+            .action(UpdateAction::ReviewApp, tr_key!("Update and restart app…")),
+        })
+    }
+
     pub(crate) fn update_versions(&self) -> (String, String) {
         let installed = env!("CARGO_PKG_VERSION");
         let target = self
@@ -156,6 +168,17 @@ impl AppModel {
             .as_ref()
             .map_or(installed, |update| update.version.as_str());
         let app = version_transition(installed, target);
+        if let Some(main) = self.main_server() {
+            let version = self
+                .servers
+                .get(main)
+                .and_then(|runtime| runtime.info.as_ref())
+                .map_or_else(
+                    || tr!("Not connected").to_string(),
+                    |info| format!("{} · {}", info.build.version, self.server_label(main)),
+                );
+            return (app, version);
+        }
         let server = self.updates.server.as_ref().map_or_else(
             || tr!("Not connected").to_string(),
             |server| {
@@ -254,6 +277,20 @@ impl AppModel {
             UpdateAction::Connect => self.connect(cx),
         }
         cx.notify();
+    }
+}
+
+fn checking_details(downloading: bool) -> UpdateDetails {
+    if downloading {
+        UpdateDetails::new(
+            tr!("Downloading app update…"),
+            tr!("Downloading and verifying the latest release. You can keep working."),
+        )
+    } else {
+        UpdateDetails::new(
+            tr!("Checking for updates…"),
+            tr!("Looking for the newest release on your update channel."),
+        )
     }
 }
 

@@ -114,6 +114,20 @@ pub(crate) fn prepare_update(
     Ok(Some(installation))
 }
 
+/// Checks an update that only replaces the app, for one that uses another
+/// computer's server. The lock keeps a server of this computer from starting
+/// while its files are replaced.
+pub(crate) fn prepare_app_update(
+    socket: &Path,
+    update: &crate::updater::PreparedUpdate,
+) -> Result<muxy_core::file_lock::FileLock, ClientError> {
+    let installation = lock_for_update(socket)?;
+    update
+        .validate()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    Ok(installation)
+}
+
 fn stop_if_idle(client: &Client, socket: &Path) -> Result<bool, ClientError> {
     use std::os::unix::fs::MetadataExt;
     let identity = std::fs::symlink_metadata(socket).map(|m| (m.dev(), m.ino()))?;

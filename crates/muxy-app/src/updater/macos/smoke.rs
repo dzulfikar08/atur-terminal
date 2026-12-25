@@ -97,12 +97,12 @@ fn another_profiles_server_retains_its_bundle_without_a_tui() -> Result<()> {
     server.0.wait()?;
     server = start_server(&bundle, &first)?;
     let replacement = connect(&first.join("server.sock"))?;
-    installation.cleanup(&first.join("server.sock"))?;
+    installation.cleanup(&first.join("server.sock"), false)?;
     assert!(retired.join("previous.app").exists());
     assert!(other.0.try_wait()?.is_none());
     connect(&second.join("server.sock"))?.stop_server()?;
     other.0.wait()?;
-    installation.cleanup(&first.join("server.sock"))?;
+    installation.cleanup(&first.join("server.sock"), false)?;
     assert!(!retired.exists());
     replacement.stop_server()?;
     server.0.wait()?;
@@ -182,7 +182,7 @@ fn signed_bundle_updates_preserve_shell_and_retire_only_unused_bundles() -> Resu
     assert_eq!(output(&data.join("after.pid"))?, pid);
     assert!(!client.stop_server_if_idle()?);
     let second = replace_bundle(&installation, &info, &binary, &identity)?;
-    installation.cleanup(&socket)?;
+    installation.cleanup(&socket, false)?;
     assert!(first.join("previous.app").exists());
     assert!(second.join("previous.app").exists());
     client.send_input(attached.channel, b"echo $$ > second.pid\n")?;
@@ -204,7 +204,7 @@ fn signed_bundle_updates_preserve_shell_and_retire_only_unused_bundles() -> Resu
         .spawn()?;
     let replacement = crate::server::reconnect_after_update(&socket, info.instance)?;
     assert_ne!(replacement.server_info().instance, info.instance);
-    installation.cleanup(&socket)?;
+    installation.cleanup(&socket, false)?;
     assert!(first.join("previous.app").exists());
     assert!(!second.exists());
     tui.resume()?;
@@ -212,7 +212,7 @@ fn signed_bundle_updates_preserve_shell_and_retire_only_unused_bundles() -> Resu
     tui.output("Keyboard help")?;
     tui.write(b"\r\x02d")?;
     tui.exit()?;
-    installation.cleanup(&socket)?;
+    installation.cleanup(&socket, false)?;
     replacement.stop_server()?;
     server.0.wait()?;
     assert!(!first.exists());
@@ -242,7 +242,7 @@ fn replace_bundle(
         )?),
     };
     assert!(update.compatible_with(server));
-    update.retain_bundle(server)?;
+    update.retain_bundle(Some(server))?;
     replacement::replace(
         &installation.bundle,
         &candidate,

@@ -197,8 +197,9 @@ From the next launch:
 - **End All Sessions and Quit** ends that server's sessions.
 - Phone pairing in Settings starts on that server.
 - The quick terminal is off, since it runs on this computer's server.
-- In-app updates are off too: they install alongside this computer's server.
-  Install a new version by hand, or turn the switch off and relaunch.
+- In-app updates still work, and replace only the app on this computer. Update
+  the other computer too: an update that couldn't talk to its server waits
+  until that one is updated.
 - Browser panes, the clipboard and the window stay on this computer; dropped
   files are uploaded as in any remote terminal.
 

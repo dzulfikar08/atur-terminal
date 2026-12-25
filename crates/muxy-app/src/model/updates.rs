@@ -103,10 +103,11 @@ impl AppModel {
             let _ = model.update(cx, |model, cx| match result {
                 Ok((installation, pending)) => {
                     match pending {
-                        Ok(Some((update, scheduled))) => { model.updates.ready = Some(update); model.updates.scheduled = scheduled; }
+                        Ok(Some((update, scheduled))) => { model.updates.ready = Some(update); model.updates.scheduled = scheduled && !model.local_off(); }
                         Ok(None) => {},
                         Err(error) => model.fail(tr!("Could not restore the pending update: %@. Check for updates to retry.", error.to_string()).to_string(), cx),
                     }
+                    if model.local_off() { model.retire_updates(installation.clone(), cx); }
                     model.updates.installation = Some(installation);
                     if let Some(server) = model.updates.server.clone() { model.receive_server_info(server, cx); }
                     model.check_for_updates(false, cx);
@@ -269,19 +270,25 @@ impl AppModel {
         self.updates.phase = ServerUpdatePhase::Idle;
         self.updates.server_error = None;
         if let Some(installation) = self.updates.installation.clone() {
-            let socket = self.path.with_file_name("server.sock");
-            cx.background_executor()
-                .spawn(async move {
-                    if let Err(error) = installation.cleanup(&socket) {
-                        let _ = writeln!(
-                            std::io::stderr(),
-                            "Could not clean up retired update: {error}"
-                        );
-                    }
-                })
-                .detach();
+            self.retire_updates(installation, cx);
         }
         self.sync_preferences(cx);
+    }
+
+    /// Removes the apps that earlier updates replaced and nothing runs from.
+    fn retire_updates(&self, installation: Installation, cx: &Context<Self>) {
+        let socket = self.path.with_file_name("server.sock");
+        let server_off = self.local_off();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = installation.cleanup(&socket, server_off) {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "Could not clean up retired update: {error}"
+                    );
+                }
+            })
+            .detach();
     }
 
     pub(super) fn receive_server_update(
@@ -493,6 +500,11 @@ impl AppModel {
         };
         self.updates.retry_preparation = None;
         let version = update.version.clone();
+        if let Some(problem) = self.main_server_too_old() {
+            self.update_message(&problem, cx);
+            return;
+        }
+        let elsewhere = self.main_server().map(|server| self.server_label(server));
         let compatible = self
             .updates
             .server
@@ -504,10 +516,17 @@ impl AppModel {
         let generation = self.servers.local.generation;
         self.dismiss_overlay(cx);
         self.close_prompt = Some(cx.spawn(async move |model, cx| {
-            let response = crate::views::confirm::prompt_update(
-                window, &version, compatible, scheduled, sessions, cx,
-            )
-            .await;
+            let response = match elsewhere {
+                Some(server) => {
+                    crate::views::confirm::prompt_app_update(window, &version, &server, cx).await
+                }
+                None => {
+                    crate::views::confirm::prompt_update(
+                        window, &version, compatible, scheduled, sessions, cx,
+                    )
+                    .await
+                }
+            };
             let _ = model.update(cx, |model, cx| {
                 model.finish_confirmation(cx);
                 if model.servers.local.generation != generation
@@ -576,7 +595,7 @@ impl AppModel {
             return;
         }
         if self.local_off() {
-            self.fail(tr!("Updates install with this computer's server, which is off while Atur Terminal uses another computer's. Install the new version by hand, or turn off “Use instead of this computer's server” and relaunch.").to_string(), cx);
+            self.begin_app_update(cx);
             return;
         }
         if !self.ready(ServerId::local()) {
@@ -594,8 +613,65 @@ impl AppModel {
         cx.notify();
     }
 
+    /// Why a ready update has to wait: the app would no longer be able to talk
+    /// to the server it uses instead of this computer's. A server that hasn't
+    /// answered says nothing, and may be waiting for this very update.
+    pub(super) fn main_server_too_old(&self) -> Option<String> {
+        let main = self.main_server()?;
+        let update = self.updates.ready.as_ref()?;
+        let server = self.servers.get(main)?.info.as_ref()?;
+        (!update.compatible_with(server)).then(|| {
+            tr!(
+                "Atur Terminal %@ can't connect to version %@ on %@. Update Atur Terminal there first, then update here.",
+                &update.version,
+                &server.build.version,
+                self.server_label(main)
+            )
+            .to_string()
+        })
+    }
+
+    /// Installs an update while another computer's server is used. This
+    /// computer's server isn't asked: if one still runs, it keeps its sessions
+    /// and the replaced app it was started from.
+    fn begin_app_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(problem) = self.main_server_too_old() {
+            self.fail(problem, cx);
+            return;
+        }
+        self.updates.app_error = None;
+        self.quitting = Quitting::Update;
+        if !self.flush_servers(cx) {
+            self.quitting = Quitting::Idle;
+        } else if self.flushing.is_empty() {
+            self.prepare_app_update(cx);
+        }
+        cx.notify();
+    }
+
+    fn prepare_app_update(&mut self, cx: &mut Context<Self>) {
+        let Some(update) = self.updates.ready.clone().filter(|_| self.save(cx)) else {
+            self.quitting = Quitting::Idle;
+            return;
+        };
+        let socket = self.path.with_file_name("server.sock");
+        let prepare = cx
+            .background_executor()
+            .spawn(async move { crate::server::prepare_app_update(&socket, &update) });
+        self.updates.task = Some(cx.spawn(async move |model, cx| {
+            let result = prepare.await;
+            let _ = model.update(cx, |model, cx| {
+                model.receive_update_prepared(result.map(Some), cx);
+            });
+        }));
+    }
+
     pub(super) fn flush_before_update(&mut self, flushed: ServerId, cx: &mut Context<Self>) {
         if !self.flushed(flushed, cx) {
+            return;
+        }
+        if self.local_off() {
+            self.prepare_app_update(cx);
             return;
         }
         let (Some(update), Some(info)) = (self.updates.ready.clone(), self.updates.server.clone())
@@ -660,15 +736,19 @@ impl AppModel {
             }
         };
         self.disconnect(ServerId::local(), cx);
-        let (Some(update), Some(server)) =
-            (self.updates.ready.clone(), self.updates.server.clone())
+        let server = self.updates.server.clone();
+        let Some(update) = self
+            .updates
+            .ready
+            .clone()
+            .filter(|_| server.is_some() || self.local_off())
         else {
             self.quitting = Quitting::Idle;
             return;
         };
         let record = self.path.with_file_name("pending-update.json");
         let install = cx.background_executor().spawn(async move {
-            update.install(lock, &server)?;
+            update.install(lock, server.as_ref())?;
             let _ = std::fs::remove_file(record);
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         });

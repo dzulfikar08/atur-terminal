@@ -253,6 +253,7 @@
 "Atur Cloud doesn't have intervals and worktrees yet; nothing was created" = "Atur Cloud doesn't have intervals and worktrees yet; nothing was created";
 "Atur Cloud doesn't have this yet; nothing was saved" = "Atur Cloud doesn't have this yet; nothing was saved";
 "Atur Quick Terminal" = "Atur Quick Terminal";
+"Atur Terminal %@ can't connect to version %@ on %@. Update Atur Terminal there first, then update here." = "Atur Terminal %@ can't connect to version %@ on %@. Update Atur Terminal there first, then update here.";
 "Atur Terminal %@ is downloaded from GitHub and installed in ~/.local/bin on %@. It needs curl and glibc 2.35 or newer there." = "Atur Terminal %@ is downloaded from GitHub and installed in ~/.local/bin on %@. It needs curl and glibc 2.35 or newer there.";
 "Atur Terminal %@ requires a server restart. You can update automatically when all terminal sessions end, or end them now. Terminal panes will close. App-only panes and settings will remain." = "Atur Terminal %@ requires a server restart. You can update automatically when all terminal sessions end, or end them now. Terminal panes will close. App-only panes and settings will remain.";
 "Atur Terminal %@ will install and restart the app when all terminal sessions end. Currently %lld sessions are running, including idle shells and detached sessions." = "Atur Terminal %@ will install and restart the app when all terminal sessions end. Currently %lld sessions are running, including idle shells and detached sessions.";
@@ -992,6 +993,7 @@
 "Install %@ and open it from there before installing its command line tool." = "Install %@ and open it from there before installing its command line tool.";
 "Install %@ to use offline dictation." = "Install %@ to use offline dictation.";
 "Install Atur Terminal %@ and restart the app? Running terminals will continue, and the server will update when all terminal sessions end. Restarting the server now ends all terminal sessions on this device, including sessions used by other clients." = "Install Atur Terminal %@ and restart the app? Running terminals will continue, and the server will update when all terminal sessions end. Restarting the server now ends all terminal sessions on this device, including sessions used by other clients.";
+"Install Atur Terminal %@ and restart the app? Terminals and agent threads keep running on %@." = "Install Atur Terminal %@ and restart the app? Terminals and agent threads keep running on %@.";
 "Install Atur Terminal…" = "Install Atur Terminal…";
 "Install Command Line Tool…" = "Install Command Line Tool…";
 "Install a Linux build there by hand, from scripts/build-linux-dev.sh." = "Install a Linux build there by hand, from scripts/build-linux-dev.sh.";
@@ -1511,6 +1513,7 @@
 "Restart Server?" = "Restart Server?";
 "Restart server…" = "Restart server…";
 "Restart the Server on %@?" = "Restart the Server on %@?";
+"Restart the app to install the update. Terminals and agent threads keep running on %@." = "Restart the app to install the update. Terminals and agent threads keep running on %@.";
 "Restart the app to install the update. Your terminal sessions will keep running. You can update the server afterward." = "Restart the app to install the update. Your terminal sessions will keep running. You can update the server afterward.";
 "Restart the server from Settings to use the imported default shell." = "Restart the server from Settings to use the imported default shell.";
 "Restarting or stopping this server ends all terminal sessions on %@, including sessions in other projects and clients." = "Restarting or stopping this server ends all terminal sessions on %@, including sessions in other projects and clients.";
@@ -2020,7 +2023,6 @@
 "Updated branch for PR #%lld" = "Updated branch for PR #%lld";
 "Updates" = "Updates";
 "Updates apply only to this computer's server" = "Updates apply only to this computer's server";
-"Updates install with this computer's server, which is off while Atur Terminal uses another computer's. Install the new version by hand, or turn off “Use instead of this computer's server” and relaunch." = "Updates install with this computer's server, which is off while Atur Terminal uses another computer's. Install the new version by hand, or turn off “Use instead of this computer's server” and relaunch.";
 "Updating %@" = "Updating %@";
 "Updating %@ (%@ of %@)…" = "Updating %@ (%@ of %@)…";
 "Updating PR #%lld" = "Updating PR #%lld";

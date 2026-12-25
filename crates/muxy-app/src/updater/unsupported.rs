@@ -33,7 +33,7 @@ impl Installation {
     pub(crate) fn restore(&self, _path: &Path) -> Result<Option<(PreparedUpdate, bool)>> {
         match *self {}
     }
-    pub(crate) fn cleanup(&self, _socket: &Path) -> Result<()> {
+    pub(crate) fn cleanup(&self, _socket: &Path, _server_off: bool) -> Result<()> {
         match *self {}
     }
 }
@@ -56,7 +56,7 @@ impl PreparedUpdate {
     pub(crate) fn install(
         &self,
         _lock: muxy_core::file_lock::FileLock,
-        _server: &muxy_protocol::ServerInfo,
+        _server: Option<&muxy_protocol::ServerInfo>,
     ) -> Result<()> {
         match self.installation {}
     }

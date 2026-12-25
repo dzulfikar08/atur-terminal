@@ -180,7 +180,9 @@ impl Installation {
             && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.is_symlink())
     }
 
-    pub(crate) fn cleanup(&self, socket: &Path) -> Result<()> {
+    /// `server_off` says that no server is expected on this computer; one left
+    /// from before still counts.
+    pub(crate) fn cleanup(&self, socket: &Path, server_off: bool) -> Result<()> {
         let _server_lock = match crate::server::lock_for_update(socket) {
             Ok(lock) => lock,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
@@ -191,11 +193,16 @@ impl Installation {
                 .parent()
                 .ok_or_else(|| tr!("Missing application directory").to_string())?,
         )?;
-        let client = muxy_client::Client::connect(socket)?;
-        self.cleanup_retired(client.server_info())
+        match muxy_client::Client::connect(socket) {
+            Ok(client) => self.cleanup_retired(Some(client.server_info().instance)),
+            Err(error) if server_off && muxy_client::local::unavailable(&error) => {
+                self.cleanup_retired(None)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
-    fn cleanup_retired(&self, server: &muxy_protocol::ServerInfo) -> Result<()> {
+    fn cleanup_retired(&self, running: Option<u64>) -> Result<()> {
         for entry in std::fs::read_dir(
             self.bundle
                 .parent()
@@ -213,7 +220,7 @@ impl Installation {
                 && record["committed"].as_bool() == Some(true)
                 && record["instance"]
                     .as_u64()
-                    .is_some_and(|instance| instance != server.instance)
+                    .is_some_and(|instance| Some(instance) != running)
                 && path.join("previous.app").is_dir()
                 && let Some(_lease) =
                     muxy_client::local::bundle::lock_unused(&path.join("previous.app"))?
@@ -362,11 +369,11 @@ impl PreparedUpdate {
         write_record(path, &record)
     }
 
-    fn retain_bundle(&self, server: &muxy_protocol::ServerInfo) -> Result<()> {
+    fn retain_bundle(&self, server: Option<&muxy_protocol::ServerInfo>) -> Result<()> {
         write_record(
             &self.staging.join("retained.json"),
             &serde_json::json!({
-                "bundle": self.installation.bundle, "committed": false, "instance": if server.build.version == env!("CARGO_PKG_VERSION") { server.instance } else { 0 }
+                "bundle": self.installation.bundle, "committed": false, "instance": server.filter(|server| server.build.version == env!("CARGO_PKG_VERSION")).map_or(0, |server| server.instance)
             }),
         )
     }
@@ -381,7 +388,7 @@ impl PreparedUpdate {
     pub(crate) fn install(
         &self,
         _server_lock: muxy_core::file_lock::FileLock,
-        server: &muxy_protocol::ServerInfo,
+        server: Option<&muxy_protocol::ServerInfo>,
     ) -> Result<()> {
         let _bundle_lock = replacement::lock(
             self.installation
@@ -628,15 +635,19 @@ mod retirement_tests {
         }
         let socket = root.path().join("server.sock");
         let lock = crate::server::lock_for_update(&socket)?;
-        installation.cleanup(&socket)?;
+        installation.cleanup(&socket, false)?;
         assert!(directories.iter().all(|path| path.exists()));
         drop(lock);
-        assert!(installation.cleanup(&socket).is_err());
+        assert!(installation.cleanup(&socket, false).is_err());
         assert!(directories.iter().all(|path| path.exists()));
-        installation.cleanup_retired(&server)?;
+        installation.cleanup_retired(Some(server.instance))?;
         assert!(directories[0].exists());
         assert!(directories[1].exists());
         assert!(!directories[2].exists());
+        // With another computer's server in use, none has to answer here.
+        installation.cleanup(&socket, true)?;
+        assert!(!directories[0].exists());
+        assert!(directories[1].exists());
         Ok(())
     }
 }
