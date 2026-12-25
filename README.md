@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="packaging/macos/AppIcon.png" alt="Atur Terminal placeholder icon" width="128" height="128">
+  <img src="packaging/macos/AppIcon.png" alt="Atur Terminal icon" width="128" height="128">
 </p>
 
 <h1 align="center">Atur Terminal</h1>
@@ -23,8 +23,9 @@ project.
 - **Thin client.** A computer can use another computer's server instead of running its own.
 - **Phone.** Pair a phone to follow and continue sessions. See [mobile](docs/features/mobile.md).
 
-On macOS commands are in the menu bar and in the command palette (`Cmd+Shift+P`). Linux has no menu
-bar, so use the command palette there (`Ctrl+Shift+P`).
+On macOS every command is in the menu bar. On Linux the same menus open from the **menu button** at
+the left of the title bar. The command palette (`Cmd+Shift+P`, or `Ctrl+Shift+P` on Linux) finds them
+on both.
 
 ### Use another computer as the server
 
@@ -69,9 +70,6 @@ On first start, if the new data directory does not exist and an older install's 
 Atur Terminal copies `server.toml`, `catalog.json`, `remote.json`, `backend.toml` and `herdr.json`
 from it. The old directory is never modified or moved, and sessions, sockets, logs and locks are not
 copied. Nothing is copied when `ATUR_TERM_DIR` is set.
-
-**Icon:** `packaging/macos/AppIcon.png` is a neutral placeholder (a terminal prompt on a dark
-tile), not final artwork.
 
 ## Install
 

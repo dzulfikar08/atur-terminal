@@ -247,6 +247,7 @@ pub(crate) fn navigation(
                         .w(m.sidebar_collapsed_width())
                         .child(toggle),
                 )
+                .child(app_menu_button(model, cx))
                 .when(model.appearance.sidebar_expanded, |bar| {
                     bar.child(
                         div()
@@ -269,6 +270,37 @@ pub(crate) fn navigation(
             }
         })
         .into_any_element()
+}
+
+/// Opens the menus macOS shows in its menu bar.
+fn app_menu_button(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
+    let m = model.metrics;
+    let theme = &model.theme;
+    div()
+        .debug_selector(|| "app-menu".into())
+        .flex_none()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            muxy_ui::components::IconButton::new(
+                "app-menu",
+                Icon::Menu,
+                m.font_body(),
+                m.scaled(22.0),
+                theme.fg_muted,
+                theme.fg,
+            )
+            .tooltip(
+                tr!("Menu"),
+                theme.raised(),
+                theme.fg,
+                theme.border,
+                theme.bg,
+            )
+            .on_click(cx.listener(|model, event: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                model.open_app_menu(event.position(), window, cx);
+            })),
+        )
 }
 
 fn sidebar_toggle(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
@@ -302,7 +334,7 @@ fn sidebar_toggle(model: &AppModel, cx: &mut Context<AppModel>) -> Div {
 
 pub(super) fn navigation_width(model: &AppModel, _: &Window) -> f32 {
     if cfg!(target_os = "linux") {
-        return f32::from(model.metrics.sidebar_collapsed_width() + model.metrics.scaled(52.0));
+        return f32::from(model.metrics.sidebar_collapsed_width() + model.metrics.scaled(74.0));
     }
     let arrows = model.metrics.navigation_arrows_width();
     f32::from(if cfg!(target_os = "macos") {

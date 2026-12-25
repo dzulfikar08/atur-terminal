@@ -10,6 +10,9 @@ use crate::model::AppModel;
 
 impl Command {
     pub(crate) fn shortcut(self, model: &AppModel, cx: &App) -> Option<String> {
+        if let Self::App(index) = self {
+            return super::app::keys(model.app_menu.get(index)?.as_ref(), cx);
+        }
         let action = match self {
             Self::AgentsPanel(_) => Some(ShortcutId::ToggleAgentsPanel),
             Self::TerminalCopy(_) => Some(ShortcutId::Copy),

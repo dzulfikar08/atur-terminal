@@ -273,7 +273,8 @@ another one doesn't save its transcript (`CLAUDE_CODE_CHILD_SESSION`).
 
 ## Continuing T3 Code's conversations (`ListImports`, `Import`)
 
-**File → Import from T3 Code…** (also in the command palette) lists the
+**File → Import from T3 Code…** (on Linux in the title bar's menu; also in the
+command palette) lists the
 conversations T3 Code has on the server's computer and continues the chosen
 one as a thread (`thread/t3.rs`):
 

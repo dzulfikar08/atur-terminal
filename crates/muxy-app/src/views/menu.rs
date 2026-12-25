@@ -9,6 +9,7 @@ use muxy_app_core::PROJECT_COLORS;
 use super::overlays::Overlay;
 use crate::model::AppModel;
 
+mod app;
 mod render;
 mod shortcuts;
 
@@ -89,6 +90,8 @@ pub(crate) enum Command {
     BrowserProfile(muxy_app_core::PaneId, usize),
     BrowserInspect(muxy_app_core::PaneId),
     ManageBrowserProfiles,
+    /// The action at an index of the open app menu.
+    App(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -526,6 +529,16 @@ impl AppModel {
         };
         self.dismiss_overlay(cx);
         match command {
+            Command::App(index) => {
+                let action = self.app_menu.get(index).map(|action| action.boxed_clone());
+                // Before the action, which may focus what it opens.
+                self.focus_active(window, cx);
+                self.focus_requested = false;
+                if let Some(action) = action {
+                    window.dispatch_action(action, cx);
+                }
+                return;
+            }
             Command::Tab(id, action) => {
                 use super::tab_menu::Action;
                 match action {

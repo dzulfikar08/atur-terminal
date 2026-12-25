@@ -298,7 +298,7 @@ fn window_options() -> WindowOptions {
 }
 
 #[allow(clippy::too_many_lines, reason = "One native menu registration list")]
-fn menus() -> Vec<Menu> {
+pub(crate) fn menus() -> Vec<Menu> {
     use muxy_core::capability::Feature;
     use muxy_ui::text_input;
     let backends = model::capabilities::backends();
@@ -346,14 +346,18 @@ fn menus() -> Vec<Menu> {
             InstallCommandLineTool,
         ));
     }
+    app_items.push(MenuItem::separator());
+    if cfg!(target_os = "macos") {
+        app_items.extend([
+            MenuItem::os_submenu(tr!("Services"), SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action(tr!("Hide %@", app_name()), HideApp),
+            MenuItem::action(tr!("Hide Others"), HideOthers),
+            MenuItem::action(tr!("Show All"), ShowAll),
+            MenuItem::separator(),
+        ]);
+    }
     app_items.extend([
-        MenuItem::separator(),
-        MenuItem::os_submenu(tr!("Services"), SystemMenuType::Services),
-        MenuItem::separator(),
-        MenuItem::action(tr!("Hide %@", app_name()), HideApp),
-        MenuItem::action(tr!("Hide Others"), HideOthers),
-        MenuItem::action(tr!("Show All"), ShowAll),
-        MenuItem::separator(),
         MenuItem::action(tr!("Quit %@", app_name()), Quit),
         MenuItem::action(tr!("End All Sessions and Quit"), EndAllSessionsAndQuit),
     ]);

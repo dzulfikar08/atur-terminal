@@ -28,7 +28,7 @@ window cannot be resized from its edges.
 The port covers the terminal desktop, in-app dialogs and menus, desktop-portal
 file selection, desktop notifications, Linux shortcuts, and `xdg-open` for
 external resources. Commands that macOS offers in the menu bar are in the
-command palette. Copy and paste use Ctrl+Shift+C and Ctrl+Shift+V in terminals;
+menu at the left of the title bar, and in the command palette (Ctrl+Shift+P). Copy and paste use Ctrl+Shift+C and Ctrl+Shift+V in terminals;
 text fields use Ctrl+C and Ctrl+V. Links in a terminal open with Ctrl+click.
 Existing configured shortcuts remain literal. New configurations use the system
 monospace font and inline paths for composer images.

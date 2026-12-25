@@ -168,6 +168,8 @@ pub(crate) struct AppModel {
     pub(crate) overlay: Option<Overlay>,
     pub(crate) overlay_focus: FocusHandle,
     pub(crate) focus_requested: bool,
+    /// What the open app menu's rows run.
+    pub(crate) app_menu: Vec<Box<dyn gpui::Action>>,
     /// What a requested focus goes back to, instead of the active pane.
     pub(crate) focus_return: Option<gpui::WeakFocusHandle>,
     pub(crate) split_resize: crate::views::splits::SplitResizeState,
@@ -573,6 +575,7 @@ impl AppModel {
             overlay: None,
             overlay_focus: cx.focus_handle(),
             focus_requested: false,
+            app_menu: Vec::new(),
             focus_return: None,
             split_resize: crate::views::splits::SplitResizeState::default(),
             sidebar_resize: None,
