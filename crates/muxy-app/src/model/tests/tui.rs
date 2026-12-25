@@ -98,22 +98,27 @@ fn walkthrough(cx: &mut TestAppContext) -> Result {
     )
 }
 
+/// The TUI's saved layout once it names its session: it saves a moment after
+/// the server has the session.
 fn saved_layout(
     directory: &std::path::Path,
     home: ProjectId,
     session: SessionId,
 ) -> Result<serde_json::Value> {
-    let state = tui_layout(directory)?;
-    let panes = &state["projects"][home.to_string()]["tabs"][0]["panes"];
-    assert_eq!(panes.as_object().ok_or("panes")?.len(), 1);
-    assert!(
-        panes
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = tui_layout(directory)?;
+        let panes = state["projects"][home.to_string()]["tabs"][0]["panes"]
             .as_object()
-            .ok_or("panes")?
-            .values()
-            .all(|pane| pane["session"] == session.get())
-    );
-    Ok(state)
+            .ok_or("panes")?;
+        if panes.len() == 1 && panes.values().all(|pane| pane["session"] == session.get()) {
+            return Ok(state);
+        }
+        if Instant::now() > deadline {
+            return Err(format!("the TUI did not save its session: {state}").into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The TUI's saved state without the catalog revision it last saw, which

@@ -4,24 +4,37 @@
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import tempfile
+import time
+
+
+def remove(directory):
+    """Programs the stopped server started may still write for a moment."""
+    for _ in range(50):
+        shutil.rmtree(directory, ignore_errors=True)
+        if not directory.exists():
+            return
+        time.sleep(0.1)
 
 
 def main():
     root = Path(__file__).resolve().parent.parent
     binary = root / "target/debug/atur-term"
     server = binary.with_name("atur-term-server")
-    with tempfile.TemporaryDirectory(prefix="atur-tui-desktop-", dir="/tmp") as temporary:
-        profile = Path(temporary)
+    profile = Path(tempfile.mkdtemp(prefix="atur-tui-desktop-", dir="/tmp"))
+    try:
         home = profile / "home"
         home.mkdir()
         (home / ".zshrc").write_text("PS1='tui-desktop> '\nRPS1=''\n")
         (profile / "server.toml").write_text('default_shell = "/bin/zsh"\n')
         wrapper = profile / "server-wrapper.sh"
+        # Only the system's programs: agents found on the user's PATH would write to
+        # the profile's home after the server ended.
         wrapper.write_text(
-            '#!/bin/sh\nprintf "%s\\n" "$$" > "$ATUR_TERM_DIR/server.pid"\n'
+            '#!/bin/sh\nexport PATH=/usr/bin:/bin:/usr/sbin:/sbin\nprintf "%s\\n" "$$" > "$ATUR_TERM_DIR/server.pid"\n'
             f'exec {shlex.quote(str(server))} "$@"\n'
         )
         wrapper.chmod(0o700)
@@ -62,6 +75,8 @@ def main():
                         os.kill(pid, signal.SIGTERM)
                     except ProcessLookupError:
                         pass
+    finally:
+        remove(profile)
 
 
 if __name__ == "__main__":
