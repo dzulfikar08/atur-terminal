@@ -1,4 +1,5 @@
 use muxy_client::Client;
+use muxy_protocol::wire::WireError;
 use muxy_protocol::{
     GitAction, GitReply, GitRequest, OperationId, ProjectDescriptor, ProjectId, ProjectIntent,
     ProjectMutation, ServerPath,
@@ -101,6 +102,10 @@ fn git_round_trips_while_slow_hooks_leave_control_requests_responsive() -> TestR
     );
     client.disconnect();
     registry.shutdown();
-    serving.join().map_err(|_| "server panicked")??;
+    match serving.join().map_err(|_| "server panicked")? {
+        // A write the server had in flight may fail on the closed socket.
+        Err(WireError::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        served => served?,
+    }
     Ok(())
 }

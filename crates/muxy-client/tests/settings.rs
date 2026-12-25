@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use muxy_client::{Client, ClientEvent};
+use muxy_protocol::wire::WireError;
 use muxy_protocol::{ServerPath, Size};
 use muxy_server::{Registry, ServerSettings, connection};
 
@@ -80,7 +81,11 @@ fn settings_round_trip_validate_persist_and_reach_new_shells_only() -> TestResul
     })();
     client.disconnect();
     registry.shutdown();
-    serving.join().map_err(|_| "connection panicked")??;
+    match serving.join().map_err(|_| "connection panicked")? {
+        // A write the server had in flight may fail on the closed socket.
+        Err(WireError::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        served => served?,
+    }
     result
 }
 

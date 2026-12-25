@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -262,15 +262,16 @@ pub(crate) fn run(args: &Args) -> io::Result<()> {
     registry.resume_delegated_threads();
     registry.watch_pull_requests();
     registry.end_orphaned_agents();
-    let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopping = Arc::new(AtomicBool::new(false));
     let requested_stop = Arc::clone(&stopping);
+    let announced = Arc::clone(&stopping);
     let requested_socket = Arc::clone(&socket);
     let subscribers = Arc::clone(&connections.clients);
     let sessions = Arc::clone(&registry);
     let broadcast = thread::Builder::new()
         .name("server-events".into())
         .spawn(move || {
-            broadcast(&events, &subscribers, &sessions, || {
+            broadcast(&events, &subscribers, &sessions, &announced, || {
                 requested_stop.store(true, Ordering::Release);
                 requested_socket.close();
             });
@@ -296,6 +297,7 @@ pub(crate) fn run(args: &Args) -> io::Result<()> {
         }),
         Err(error) => Err(io::Error::other(error.to_string())),
     };
+    stopping.store(true, Ordering::Release);
     socket.close();
     remote.shutdown();
     drop(retention);
@@ -372,16 +374,22 @@ fn accept(socket: &Socket, registry: &Arc<Registry>, connections: &Connections) 
     }
 }
 
+/// Forwards server events to every client until the server is stopping and its
+/// sessions have ended. A registry without sessions counts as stopped as soon
+/// as an idle stop is reserved, which is before the restart is announced, so
+/// `stopping` has to be set too.
 fn broadcast(
     events: &Receiver<ServerEvent>,
     clients: &Clients,
     registry: &Registry,
+    stopping: &AtomicBool,
     stop: impl Fn(),
 ) {
     loop {
         match events.recv_timeout(POLL) {
             Ok(event) => publish(&event, clients, &stop),
-            Err(RecvTimeoutError::Timeout) if !registry.is_stopped() => {}
+            Err(RecvTimeoutError::Timeout)
+                if !(stopping.load(Ordering::Acquire) && registry.is_stopped()) => {}
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
                 for event in events.try_iter() {
                     publish(&event, clients, &stop);
@@ -439,6 +447,50 @@ fn validate_socket(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Ignored;
+
+    impl StreamCancellation for Ignored {
+        fn cancel(&self) {}
+    }
+
+    #[test]
+    fn a_restart_announced_after_the_idle_stop_still_reaches_clients() -> io::Result<()> {
+        let (sender, events) = mpsc::channel();
+        let registry = Arc::new(Registry::new(
+            muxy_server::ServerSettings::default(),
+            sender,
+        ));
+        let clients = Clients::default();
+        let (forward, received) = mpsc::channel();
+        lock(&clients).insert(
+            1,
+            Client {
+                events: Some(forward),
+                cancellation: Box::new(Ignored),
+                remote: false,
+            },
+        );
+        let stopping = Arc::new(AtomicBool::new(false));
+        assert!(registry.stop_if_idle());
+        let worker = {
+            let (registry, stopping) = (Arc::clone(&registry), Arc::clone(&stopping));
+            thread::spawn(move || {
+                broadcast(&events, &clients, &registry, &stopping, || {
+                    stopping.store(true, Ordering::Release);
+                });
+            })
+        };
+        // Long enough for the broadcast to look for a stopped registry.
+        thread::sleep(POLL * 5);
+        registry.request_restart();
+        worker
+            .join()
+            .map_err(|_| io::Error::other("broadcast panicked"))?;
+        assert!(matches!(received.recv(), Ok(ServerEvent::RestartRequested)));
+        assert!(stopping.load(Ordering::Acquire));
+        Ok(())
+    }
 
     #[test]
     fn closed_socket_cleanup_does_not_remove_its_replacement() -> io::Result<()> {
