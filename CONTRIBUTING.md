@@ -20,7 +20,7 @@ Read [docs/product](docs/product/README.md) and [docs/tech](docs/tech/README.md)
 
 ### Prerequisites
 
-- macOS 14+ for the desktop app, or Linux for the CLI and server
+- macOS 14+ or Linux x86_64 (the Linux desktop app is experimental)
 - [Rust](https://rustup.rs) (`rustup` installs the version pinned in `rust-toolchain.toml`)
 - [Zig](https://ziglang.org) 0.15.2, used to build the Ghostty terminal library
 
@@ -33,12 +33,13 @@ cd atur-terminal
 
 On macOS, build the whole workspace with `cargo build --workspace`. On Linux,
 build the CLI and server with `cargo build -p muxy-cli -p muxy-server`; the
-desktop app is macOS only.
+[experimental desktop app](docs/tech/constraints.md#experimental-linux-desktop)
+also needs the packages that `.github/workflows/ci.yml` installs.
 
 ### Running
 
 ```bash
-cargo run -p muxy-app     # desktop app (macOS)
+cargo run -p muxy-app     # desktop app
 cargo run -p muxy-cli     # atur-term terminal UI
 ```
 

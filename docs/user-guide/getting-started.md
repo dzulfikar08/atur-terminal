@@ -148,11 +148,11 @@ For a Linux computer or Mac without the desktop app. This installs `atur-term` a
 
 Set `VERSION` to the newest version on the
 [releases page](https://github.com/dzulfikar08/atur-terminal/releases/latest) and `TAG` to its
-release tag (for example version `2.2.0`, tag `atur-v2.2.0-1`):
+release tag (for example version `2.3.1`, tag `atur-v2.3.1-1`):
 
 ```bash
-VERSION=2.2.0
-TAG=atur-v2.2.0-1
+VERSION=2.3.1
+TAG=atur-v2.3.1-1
 curl -fsSL "https://github.com/dzulfikar08/atur-terminal/releases/download/$TAG/install-atur-terminal.sh" \
   | sh -s -- --version "$VERSION" --tag "$TAG"
 export PATH="$HOME/.local/bin:$PATH"

@@ -11,6 +11,48 @@ Atur Terminal is built with Rust, GPUI and libghostty. Terminal sessions can als
 [the herdr backend](docs/tech/herdr-backend.md). It is not affiliated with or endorsed by the herdr
 project.
 
+## What it does
+
+- **Terminals that keep running.** A background server holds every session, so closing or updating
+  the app ends nothing.
+- **Agent threads.** Claude Code, Codex, Z.ai and Antigravity as conversations beside your
+  terminals, with diffs, a message queue and scheduled automations. See
+  [agent threads](docs/tech/agent-threads.md).
+- **Remote servers.** Terminals, threads, files and git on other computers over SSH. See
+  [remote servers](docs/features/remote-servers.md).
+- **Thin client.** A computer can use another computer's server instead of running its own.
+- **Phone.** Pair a phone to follow and continue sessions. See [mobile](docs/features/mobile.md).
+
+On macOS commands are in the menu bar and in the command palette (`Cmd+Shift+P`). Linux has no menu
+bar, so use the command palette there (`Ctrl+Shift+P`).
+
+### Use another computer as the server
+
+To run everything on one computer and connect from another, install Atur Terminal on both and allow
+the client's SSH key on the server. Then add this to the client's `settings.toml`, in the data
+directory below, and restart the app:
+
+```toml
+[[servers]]
+id = "6f9619ff-8b86-4011-b42d-00c04fc964ff" # any UUID
+name = "Devbox"
+ssh = "you@devbox"
+main = true
+```
+
+The form in **Remote Servers…** has the same switch, **Use instead of this computer's server**.
+In-app updates replace only the app on the computer you are using, so update the server's computer
+too. [Details](docs/features/remote-servers.md#using-another-computers-server-only)
+
+### Move from T3 Code
+
+**File → Import from T3 Code…** continues one Claude Code or Codex conversation, **Import Everything
+from T3 Code** brings over its projects and conversations, and **Import Scheduled Tasks from T3
+Code…** its schedules. Conversations come from T3 Code on the **server's** computer: with a thin
+client that is the other computer, not the one in front of you. Import before removing T3 Code, since
+the import reads its data in `~/.t3`.
+[Details](docs/tech/agent-threads.md#continuing-t3-codes-conversations-listimports-import)
+
 ## Names and paths
 
 The macOS bundle is `Atur Terminal.app` (id `com.joyodigitama.atur-terminal`, executables
@@ -58,13 +100,19 @@ notarized**, and macOS blocks their first launch. In that case, after dragging *
 xattr -dr com.apple.quarantine "/Applications/Atur Terminal.app"
 ```
 
-In-app updates on macOS require a Developer ID signature; with an unsigned build, download the new
-DMG instead. The Intel build is made on a native Intel runner after the release is published.
+The Intel build is made on a native Intel runner after the release is published.
+
+### Updates
+
+The app checks for new releases itself; **Check for Updates…** checks now. Running terminals stay
+open. In-app updates work for signed macOS builds and for Linux installs made with
+`install-desktop-linux.py`. With an unsigned macOS build, a Debian package or an AppImage, download
+the newer file instead.
 
 ## Releases and CI
 
 - `.github/workflows/ci.yml`: Linux (headless and desktop) and macOS checks on pushes to `main`,
-  `atur-terminal` and `feat/herdr-backend`, and on pull requests.
+  `atur-terminal` and the feature branches it lists, and on pull requests.
 - `.github/workflows/atur-release.yml` (with `.github/workflows/build-release.yml`): pushing a tag
   `atur-vX.Y.Z-N` (or running the workflow manually with that tag) builds Linux x86_64 and macOS
   arm64, stamps `X.Y.Z` into the binaries (`N` is the release revision), and attaches the archives,
@@ -72,7 +120,7 @@ DMG instead. The Intel build is made on a native Intel runner after the release 
   after publishing and never blocks the release.
 
 ```bash
-git tag atur-v2.2.0-1 && git push origin atur-v2.2.0-1
+git tag atur-v2.3.1-1 && git push origin atur-v2.3.1-1
 ```
 
 Developer ID signing and notarization of the macOS builds run when the signing secrets are
