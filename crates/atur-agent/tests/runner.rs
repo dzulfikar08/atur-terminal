@@ -198,7 +198,10 @@ fn stop_lets_the_agent_end_commands_outside_its_group() {
             "set -m; sleep 300 & trap '{on_term}' TERM; echo $! > {}; while :; do sleep 0.05; done",
             marker.display()
         );
-        let (run, events) = AgentRun::start(&sh_agent(&script)).unwrap();
+        // dash, the `sh` of Ubuntu, refuses `set -m` without a terminal.
+        let mut spec = sh_agent(&script);
+        "bash".clone_into(&mut spec.program);
+        let (run, events) = AgentRun::start(&spec).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let pid = loop {
             let pid = std::fs::read_to_string(&marker).unwrap_or_default();

@@ -641,6 +641,12 @@ impl Agents {
         if let Some(path) = find_program(&spec.program) {
             spec.program = path.to_string_lossy().into_owned();
         }
+        if let Some(path) = full_path(
+            &std::env::var_os("PATH").unwrap_or_default(),
+            crate::exec::login_path(),
+        ) {
+            spec.env.push(("PATH".to_owned(), path));
+        }
         spec.model.clone_from(&settings.model);
         spec.effort.clone_from(&settings.effort);
         // Only Claude Code has a fast mode.
@@ -764,8 +770,27 @@ fn program_name(provider: AgentProvider) -> Option<&'static str> {
     }
 }
 
-/// Finds `program` on `PATH`, then where installers put agents when the
-/// server's `PATH` lacks them.
+/// The `PATH` for an agent when the server's own lacks folders of the login
+/// shell's, as when the app was opened from the Dock: the agent and its tools
+/// (`node`, `gh`, MCP servers) are found as in a terminal. `None` keeps the
+/// server's.
+fn full_path(inherited: &std::ffi::OsStr, login: Option<&str>) -> Option<String> {
+    let login = login?;
+    let inherited: Vec<_> = std::env::split_paths(inherited).collect();
+    if std::env::split_paths(login).all(|dir| inherited.contains(&dir)) {
+        return None;
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in std::env::split_paths(login).chain(inherited) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).ok()?.into_string().ok()
+}
+
+/// Finds `program` on `PATH`, then where installers put agents, then on the
+/// login shell's `PATH`, which version managers such as mise extend.
 fn find_program(program: &str) -> Option<PathBuf> {
     let home = std::env::home_dir();
     let extra = [
@@ -785,6 +810,12 @@ fn find_program(program: &str) -> Option<PathBuf> {
         .into_iter()
         .chain(extra)
         .chain(system)
+        // Asked last: it starts a shell the first time.
+        .chain(
+            std::iter::once_with(crate::exec::login_path)
+                .flatten()
+                .flat_map(std::env::split_paths),
+        )
         .map(|dir| dir.join(program))
         .find(|candidate| is_executable(candidate))
 }
@@ -1015,6 +1046,18 @@ mod tests {
                 "/home/me/.claude-hub".to_owned()
             )]
         );
+    }
+
+    #[test]
+    fn an_agent_gets_the_login_shells_path_when_the_servers_is_shorter() {
+        let system = std::ffi::OsStr::new("/usr/bin:/bin");
+        assert_eq!(
+            full_path(system, Some("/home/me/shims:/usr/bin")).as_deref(),
+            Some("/home/me/shims:/usr/bin:/bin")
+        );
+        // A server started from a terminal keeps its own order.
+        assert_eq!(full_path(system, Some("/bin:/usr/bin")), None);
+        assert_eq!(full_path(system, None), None);
     }
 
     #[test]
