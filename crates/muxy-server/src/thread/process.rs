@@ -338,7 +338,13 @@ mod tests {
                 AgentProvider::Claude,
             )
         };
-        let found = look(42);
+        // Linux shows no environment for a moment after a program starts.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut found = look(42);
+        while found.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            found = look(42);
+        }
         let other = look(43);
         child.kill().unwrap();
         child.wait().unwrap();
