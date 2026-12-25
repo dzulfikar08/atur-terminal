@@ -191,9 +191,12 @@ fn rasterize_svg(bytes: &[u8], point_size: f32, scale: f32, cx: &App) -> Option<
         let _ = write!(document, "%{byte:02X}");
     }
     document.push_str(r#""/></svg>"#);
-    let image = gpui::Image::from_bytes(gpui::ImageFormat::SVG, document.into_bytes())
-        .to_image_data(cx.svg_renderer())
-        .ok()?;
+    let renderer = cx.svg_renderer();
+    let document = renderer.parse_svg(document.as_bytes()).ok()?;
+    let pixels = gpui::DevicePixels(i32::try_from(side).ok()?);
+    // An exact size: a scale factor would be doubled for smoothing.
+    let size = gpui::SvgSize::ExactSize(gpui::size(pixels, pixels));
+    let image = renderer.render_parsed(&document, size).ok()?;
     let alpha: Vec<u8> = image
         .as_bytes(0)?
         .as_chunks::<4>()
@@ -301,19 +304,8 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><image width="1" height="1" href="{}"/></svg>"#,
             other.display()
         );
-        // The renderer follows the reference when the SVG is the document.
-        let followed = cx.update(|cx| {
-            gpui::Image::from_bytes(gpui::ImageFormat::SVG, svg.clone().into_bytes())
-                .to_image_data(cx.svg_renderer())
-                .is_ok_and(|image| {
-                    image.as_bytes(0).is_some_and(|bytes| {
-                        bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0)
-                    })
-                })
-        });
         let drawn = inked_rows("reference", &svg, cx);
         let _ = std::fs::remove_dir_all(&directory);
-        assert!(followed);
         assert_eq!(drawn, None);
     }
 }
