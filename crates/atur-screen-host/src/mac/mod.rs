@@ -7,4 +7,5 @@ pub mod encoder;
 pub mod host;
 pub mod input;
 pub mod pixel;
+pub mod power;
 pub mod run;

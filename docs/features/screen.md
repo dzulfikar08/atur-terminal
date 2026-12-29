@@ -39,9 +39,10 @@ Wayland session is running.
 
 - macOS 14 or newer, on Apple silicon or Intel.
 - Atur Terminal 2.2.0-16 or newer, installed in Applications.
-- Someone logged in on the Mac's own screen. The Mac must be awake and
-  unlocked: when the display is asleep or the screen is locked, the picture is
-  black or frozen, and when nobody is logged in, sharing cannot start.
+- Someone logged in on the Mac's own screen. The Mac must be awake
+  and unlocked: a display that is off is turned on when you open the view, but
+  while the screen is locked the picture is black or frozen, and when nobody is
+  logged in, sharing cannot start.
 - A one-time permission, described below.
 
 Atur Terminal includes a small program for this, **Atur Terminal Screen** (on
@@ -87,8 +88,9 @@ time, because it reminds you periodically which apps record the screen.
 - The picture follows what changes on the display: a still screen sends
   nothing. The frame rate goes up to 60 frames per second, and on a good
   connection the delay is a few frames.
-- While someone is viewing, the Mac does not go to sleep on its own. Its
-  display can still go to sleep, which freezes the picture until you wake it.
+- Opening the view turns the Mac's display on. While someone is viewing, the
+  Mac and its display do not go to sleep on their own, and the Mac does not
+  lock because it is idle. Close the view when you are done.
 - Text on the clipboard is shared both ways. The clipboard shortcuts work as
   described under [Keyboard](#keyboard).
 
@@ -202,8 +204,9 @@ the view closes and a message tells you; open it again once the server is back.
 
 On a Mac:
 
-- A black or frozen picture usually means the display is asleep or the screen
-  is locked. Wake and unlock the Mac. The picture comes back by itself.
+- A black or frozen picture usually means the screen is locked. Unlock the Mac,
+  at the Mac or with its own Screen Sharing. The picture comes back by itself.
+  macOS locks the Mac when its own Screen Sharing disconnects.
 - If the permission was turned off later, the message names the setting:
   **Privacy & Security → Screen & System Audio Recording → Atur Terminal
   Screen**. Turn it on and choose **Retry connection**.

@@ -21,6 +21,7 @@ use super::capture::{self, Capture, StartError, Stopped};
 use super::display::{self, Display};
 use super::host::MacHost;
 use super::input::{self, Injector};
+use super::power::KeepAwake;
 use crate::options::{Mode, Serve};
 use crate::serve::{Broadcast, Host, Server};
 use crate::synthetic;
@@ -176,6 +177,7 @@ fn serve_screen(serve: &Serve, injector: Option<Injector>) -> i32 {
         }
         return needs_permission(&serve.status, accessibility);
     }
+    let awake = KeepAwake::start();
     let Some(shown) = Display::main() else {
         return failed(
             &serve.status,
@@ -233,8 +235,8 @@ fn serve_screen(serve: &Serve, injector: Option<Injector>) -> i32 {
         &host,
         capture,
         shown,
-        size,
         accessibility,
+        awake,
     )
 }
 
@@ -245,10 +247,11 @@ fn watch(
     host: &Arc<MacHost>,
     capture: Capture,
     mut shown: Display,
-    mut size: (u32, u32),
     mut accessibility: bool,
+    mut awake: KeepAwake,
 ) -> i32 {
     let folder: Option<PathBuf> = serve.status.parent().map(Path::to_path_buf);
+    let mut size = shown.picture_size(serve.max_edge);
     let mut capture = Some(capture);
     loop {
         thread::sleep(WATCH);
@@ -257,6 +260,7 @@ fn watch(
             broadcast.close();
             return 0;
         }
+        awake.renew();
         let trusted = input::accessibility_trusted(false);
         if trusted != accessibility {
             accessibility = trusted;
